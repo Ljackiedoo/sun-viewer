@@ -1,0 +1,27 @@
+[gd_scene format=3 uid="uid://dv4c103g3tnkj"]
+
+[ext_resource type="Script" uid="uid://dejg5u6qeu477" path="res://scripts/fly_camera_exercise.gd" id="1_cu034"]
+
+[sub_resource type="SphereMesh" id="SphereMesh_g50wj"]
+radius = 1.0
+height = 2.0
+radial_segments = 128
+rings = 64
+
+[sub_resource type="Environment" id="Environment_g50wj"]
+background_mode = 1
+
+[node name="SunViewer" type="Node3D" unique_id=855075496]
+
+[node name="Sun" type="MeshInstance3D" parent="." unique_id=369717760]
+mesh = SubResource("SphereMesh_g50wj")
+
+[node name="FlyCamera" type="Camera3D" parent="." unique_id=1228306195]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2599963, 5)
+script = ExtResource("1_cu034")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=155196173]
+environment = SubResource("Environment_g50wj")
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="." unique_id=1564422432]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4)
