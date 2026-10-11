@@ -7,16 +7,28 @@ extends Node3D
 
 static func carrington_to_godot(v: Vector3) -> Vector3:
 	# TODO 1: the axis mapping from section A5 (must be the exact inverse of the one in the shader).
+	v = Vector3(-v.x, v.z, v.y)
 	return v
 
 static func lonlat_to_godot(lon_deg: float, lat_deg: float, r: float) -> Vector3:
-	# TODO 2: spherical -> Cartesian in Carrington axes (z = north, x = longitude 0),
-	#         then convert with carrington_to_godot().
-	return Vector3.ZERO
+	var lon := deg_to_rad(lon_deg)
+	var lat := deg_to_rad(lat_deg)
+	var c := Vector3(
+		r * cos(lat) * cos(lon),
+		r * cos(lat) * sin(lon),
+		r * sin(lat))
+	return carrington_to_godot(c)
 
 func _ready() -> void:
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = Color(1, 0.9, 0)
 	for p in points:
-		# TODO 3: create a MeshInstance3D with a small SphereMesh (radius 0.03, height 0.06),
-		#         give it an unshaded bright material, set its position with lonlat_to_godot,
-		#         and add_child() it.
-		pass
+		var sphere := SphereMesh.new()
+		sphere.radius = 0.03
+		sphere.height = 0.06
+		sphere.material = mat
+		var m := MeshInstance3D.new()
+		m.mesh = sphere
+		m.position = lonlat_to_godot(p.x, p.y, radius)
+		add_child(m)

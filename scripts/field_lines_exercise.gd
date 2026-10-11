@@ -10,22 +10,42 @@ extends MeshInstance3D
 var data := {}
 
 func _ready() -> void:
-	# TODO C1: read the file into a String (FileAccess.get_file_as_string(path)),
-	#          parse it with JSON.parse_string(...), store the result in data,
-	#          and print how many lines it contains.
-	# TODO C2b: create a StandardMaterial3D that is unshaded and uses vertex colours
-	#           (vertex_color_use_as_albedo), and assign it to material_override.
+	var parsed = JSON.parse_string(FileAccess.get_file_as_string(path))
+	if parsed is Dictionary:
+		data = parsed
+	print("Loaded %d field lines" % data.get("lines", []).size())
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.vertex_color_use_as_albedo = true
+	material_override = mat
 	rebuild()
 
 static func carrington_to_godot(p: Array) -> Vector3:
-	# TODO C2: the same mapping as in markers_exercise.gd, but p is an Array [x, y, z].
-	return Vector3.ZERO
+	return Vector3(-p[0], p[2], p[1])
 
 func rebuild() -> void:
-	# TODO C2: start with ONLY the first field line. Put its points into a PackedVector3Array
-	#          as segment pairs (p0,p1, p1,p2, ...), build an ArrayMesh with PRIMITIVE_LINES
-	#          and assign it to `mesh` (hint C2).
-	# TODO C3: loop over all lines, skip open/closed ones according to show_open/show_closed,
-	#          and add a PackedColorArray with one colour per vertex
-	#          (closed: yellow, open +: red, open -: blue).
-	pass
+	var verts := PackedVector3Array()
+	var colors := PackedColorArray()
+	for line in data.get("lines", []):
+		var is_open: bool = line["open"]
+		if (is_open and not show_open) or (not is_open and not show_closed):
+			continue
+		var color := Color.YELLOW
+		if is_open:
+			color = Color.RED if line["polarity"] >= 0 else Color.BLUE
+		var pts: Array = line["points"]
+		for i in range(pts.size() - 1):
+			verts.append(carrington_to_godot(pts[i]))
+			verts.append(carrington_to_godot(pts[i + 1]))
+			colors.append(color)
+			colors.append(color)
+	if verts.is_empty():
+		mesh = null
+		return
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_COLOR] = colors
+	var m := ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_LINES, arrays)
+	mesh = m
