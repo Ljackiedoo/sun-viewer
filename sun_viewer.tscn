@@ -2,8 +2,12 @@
 
 [ext_resource type="Shader" uid="uid://3e6wqsxc87we" path="res://shaders/sun_surface_exercise.gdshader" id="1_ceyyo"]
 [ext_resource type="Script" uid="uid://dejg5u6qeu477" path="res://scripts/fly_camera_exercise.gd" id="1_cu034"]
+[ext_resource type="Script" uid="uid://ccpgla7qyoa6v" path="res://scripts/sun_viewer_exercise.gd" id="1_sdvi8"]
 [ext_resource type="Texture2D" uid="uid://cl1e8wx678lw2" path="res://data/test_map.png" id="2_3up6s"]
+[ext_resource type="Texture2D" uid="uid://c1y11hgo5v5vt" path="res://python/data/magnetogram.png" id="2_nuq7g"]
 [ext_resource type="Script" uid="uid://cw31kpj0nqada" path="res://scripts/markers_exercise.gd" id="4_3up6s"]
+[ext_resource type="Script" uid="uid://bux3ks4qc5hu5" path="res://scripts/field_lines_exercise.gd" id="5_d7qcq"]
+[ext_resource type="Shader" uid="uid://r7o51sl3ubqa" path="res://shaders/sourcesurfaceshader.gdshader" id="7_nuq7g"]
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_w7g4e"]
 render_priority = 0
@@ -20,7 +24,25 @@ rings = 64
 [sub_resource type="Environment" id="Environment_g50wj"]
 background_mode = 1
 
-[node name="SunViewer" type="Node3D" unique_id=855075496]
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_8fghx"]
+render_priority = 0
+shader = ExtResource("7_nuq7g")
+shader_parameter/rim_color = Color(0.4, 0.7, 1, 1)
+shader_parameter/intensity = 0.6
+shader_parameter/sharpness = 3.0
+
+[sub_resource type="SphereMesh" id="SphereMesh_1b73q"]
+radius = 2.5
+height = 5.0
+radial_segments = 512
+rings = 128
+
+[node name="SunViewer" type="Node3D" unique_id=855075496 node_paths=PackedStringArray("field_lines", "source_surface", "sun")]
+script = ExtResource("1_sdvi8")
+field_lines = NodePath("FieldLines")
+source_surface = NodePath("SourceSurface")
+sun = NodePath("Sun")
+surface_maps = Array[Texture2D]([ExtResource("2_nuq7g"), ExtResource("2_3up6s")])
 
 [node name="Sun" type="MeshInstance3D" parent="." unique_id=369717760]
 material_override = SubResource("ShaderMaterial_w7g4e")
@@ -38,3 +60,10 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4)
 
 [node name="Markers" type="Node3D" parent="." unique_id=1757235192]
 script = ExtResource("4_3up6s")
+
+[node name="FieldLines" type="MeshInstance3D" parent="." unique_id=1284856817]
+script = ExtResource("5_d7qcq")
+
+[node name="SourceSurface" type="MeshInstance3D" parent="." unique_id=1242645947]
+material_override = SubResource("ShaderMaterial_8fghx")
+mesh = SubResource("SphereMesh_1b73q")

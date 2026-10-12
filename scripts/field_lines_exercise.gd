@@ -3,7 +3,7 @@ extends MeshInstance3D
 ## File format: {"rss": 2.5, "lines": [{"open": bool, "polarity": -1|0|1, "points": [[x,y,z], ...]}, ...]}
 ## Coordinates: Carrington Cartesian, in solar radii.
 
-@export_file("*.json") var path := "res://data/field_lines.json"
+@export_file("*.json") var path := "res://python/data/field_lines.json"
 @export var show_open := true
 @export var show_closed := true
 
