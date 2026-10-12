@@ -1,0 +1,7 @@
+sunpy[map,net,image]>=7.0
+sunkit-magex>=1.1
+streamtracer>=2.5
+reproject>=0.14
+scipy
+numpy
+astropy

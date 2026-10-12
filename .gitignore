@@ -1,3 +1,11 @@
 # Godot 4+ specific ignores
 .godot/
 /android/
+
+# Python pipeline
+python/.venv/
+python/cache/
+__pycache__/
+*.pyc
+# Snapshots downloaded at runtime land in user://, partial builds are dot-dirs
+data/snapshots/.*.tmp/

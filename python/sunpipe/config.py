@@ -1,0 +1,81 @@
+"""
+Central configuration for the snapshot pipeline.
+
+Every tunable number lives here so that the physics choices are visible in one
+place (and can be quoted in a thesis). Command-line flags in build_snapshot.py
+override these defaults.
+"""
+from dataclasses import dataclass, field
+from pathlib import Path
+
+PIPELINE_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_CACHE_DIR = PIPELINE_DIR / "cache"
+
+# Bumped whenever the on-disk snapshot format changes; Godot checks it.
+FORMAT_VERSION = 1
+
+
+@dataclass
+class EUVConfig:
+    wavelengths: tuple = (171, 193, 304)
+    # Output Carrington (plate carree) grid for the EUV textures.
+    width: int = 1024
+    height: int = 512
+    # Pixels whose cosine of heliocentric angle mu is below this are treated as
+    # unusable (strong foreshortening / limb effects).
+    mu_min: float = 0.25
+    # Far side is filled with older images, sampled every `fill_cadence_days`
+    # going back `fill_span_days` (one synodic rotation covers everything).
+    fill_cadence_days: float = 2.0
+    fill_span_days: float = 26.0
+    # Rotate older images forward to the snapshot time with differential
+    # rotation (sunpy.coordinates.propagate_with_solar_surface).
+    differential_rotation: bool = True
+    # Search window when the exact AIA timestamp is missing.
+    search_window_minutes: int = 60
+
+
+@dataclass
+class PFSSConfig:
+    source_surface_radius: float = 2.5   # R_sun
+    n_radial: int = 40                   # cells in rho = ln(r)
+
+
+@dataclass
+class FieldLineConfig:
+    # Seeds near the photosphere, half uniform, half weighted by |Br| so strong
+    # active regions get proportionally more lines.
+    n_uniform_seeds: int = 500
+    n_flux_weighted_seeds: int = 700
+    seed_radius: float = 1.02            # R_sun
+    # Seeds just below the source surface to sample the open flux / HCS.
+    n_source_surface_seeds: int = 250
+    source_seed_radius_fraction: float = 0.98
+    step_size: float = 0.5               # fraction of a radial cell
+    min_points: int = 4                  # drop degenerate lines
+    random_seed: int = 42
+
+
+@dataclass
+class FieldGridConfig:
+    """Coarse copy of B exported for interactive tracing inside Godot."""
+    n_phi: int = 180
+    n_s: int = 91
+    n_rho: int = 31
+
+
+@dataclass
+class MagnetogramConfig:
+    # Plate carree texture size for display of the surface Br.
+    width: int = 720
+    height: int = 360
+
+
+@dataclass
+class PipelineConfig:
+    cache_dir: Path = DEFAULT_CACHE_DIR
+    euv: EUVConfig = field(default_factory=EUVConfig)
+    pfss: PFSSConfig = field(default_factory=PFSSConfig)
+    fieldlines: FieldLineConfig = field(default_factory=FieldLineConfig)
+    grid: FieldGridConfig = field(default_factory=FieldGridConfig)
+    magnetogram: MagnetogramConfig = field(default_factory=MagnetogramConfig)
