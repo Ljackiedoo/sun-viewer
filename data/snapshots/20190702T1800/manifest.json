@@ -1,0 +1,398 @@
+{
+  "format_version": 1,
+  "id": "20190702T1800",
+  "time": "2019-07-02T18:00:00",
+  "conventions": {
+    "frame": "Carrington (HeliographicCarrington, observer=earth); x -> lon 0, z -> solar north",
+    "length_unit": "R_sun",
+    "textures": "plate carree, row 0 = +90 lat, column 0 starts at lon 0, lon increases with column"
+  },
+  "observer": {
+    "name": "earth",
+    "carrington_longitude_deg": 316.5268963843354,
+    "b0_deg": 3.0085933500726174,
+    "distance_au": 1.0167395332518283
+  },
+  "carrington_rotation": 2219.1207586211544,
+  "magnetogram": {
+    "source": "NSO GONG mrzqs",
+    "file": "mrzqs190702t1814c2219_256.fits.gz",
+    "time": "2019-07-02T18:14:00.000"
+  },
+  "pfss": {
+    "solver": "sunkit-magex finite-difference",
+    "source_surface_radius": 2.5,
+    "n_radial": 40,
+    "grid_shape_s_phi": [
+      180,
+      360
+    ]
+  },
+  "euv": {
+    "source": "JSOC AIA synoptic (level 1.5, 1024^2)",
+    "mu_min": 0.25,
+    "fill_cadence_days": 2.0,
+    "fill_span_days": 26.0,
+    "differential_rotation": true
+  },
+  "layers": {
+    "euv_171": {
+      "kind": "euv",
+      "wavelength_angstrom": 171,
+      "file": "euv_171.npy",
+      "age_file": "euv_171_age.npy",
+      "unit": "DN/s",
+      "scale": "log",
+      "display_range": [
+        35.93529510498047,
+        333.7131042480469
+      ],
+      "colormap": "sdoaia171",
+      "sources": [
+        {
+          "file": "AIA20190702_1800_0171.fits",
+          "time": "2019-07-02T18:00:09.350",
+          "age_days": -0.0,
+          "coverage": 0.3093
+        },
+        {
+          "file": "AIA20190701_0000_0171.fits",
+          "time": "2019-07-01T00:00:09.350",
+          "age_days": 1.75,
+          "coverage": 0.049
+        },
+        {
+          "file": "AIA20190629_0000_0171.fits",
+          "time": "2019-06-29T00:00:09.346",
+          "age_days": 3.75,
+          "coverage": 0.0559
+        },
+        {
+          "file": "AIA20190627_0000_0171.fits",
+          "time": "2019-06-27T00:00:09.342",
+          "age_days": 5.75,
+          "coverage": 0.056
+        },
+        {
+          "file": "AIA20190625_0000_0171.fits",
+          "time": "2019-06-25T00:00:09.347",
+          "age_days": 7.75,
+          "coverage": 0.056
+        },
+        {
+          "file": "AIA20190623_0000_0171.fits",
+          "time": "2019-06-23T00:00:09.352",
+          "age_days": 9.75,
+          "coverage": 0.056
+        },
+        {
+          "file": "AIA20190621_0000_0171.fits",
+          "time": "2019-06-21T00:00:09.347",
+          "age_days": 11.75,
+          "coverage": 0.056
+        },
+        {
+          "file": "AIA20190619_0000_0171.fits",
+          "time": "2019-06-19T00:00:09.350",
+          "age_days": 13.75,
+          "coverage": 0.056
+        },
+        {
+          "file": "AIA20190617_0000_0171.fits",
+          "time": "2019-06-17T00:00:09.350",
+          "age_days": 15.75,
+          "coverage": 0.0556
+        },
+        {
+          "file": "AIA20190615_0000_0171.fits",
+          "time": "2019-06-15T00:00:09.350",
+          "age_days": 17.75,
+          "coverage": 0.0329
+        },
+        {
+          "file": "AIA20190613_0000_0171.fits",
+          "time": "2019-06-13T00:00:09.350",
+          "age_days": 19.75,
+          "coverage": 0.0201
+        },
+        {
+          "file": "AIA20190611_0000_0171.fits",
+          "time": "2019-06-11T00:00:09.340",
+          "age_days": 21.75,
+          "coverage": 0.0134
+        },
+        {
+          "file": "AIA20190609_0000_0171.fits",
+          "time": "2019-06-09T00:00:09.350",
+          "age_days": 23.75,
+          "coverage": 0.009
+        },
+        {
+          "file": "AIA20190607_0000_0171.fits",
+          "time": "2019-06-07T00:00:09.350",
+          "age_days": 25.75,
+          "coverage": 0.006
+        },
+        {
+          "file": "AIA20190605_0000_0171.fits",
+          "time": "2019-06-05T00:00:09.350",
+          "age_days": 27.75,
+          "coverage": 0.0038
+        }
+      ]
+    },
+    "euv_193": {
+      "kind": "euv",
+      "wavelength_angstrom": 193,
+      "file": "euv_193.npy",
+      "age_file": "euv_193_age.npy",
+      "unit": "DN/s",
+      "scale": "log",
+      "display_range": [
+        12.825599670410156,
+        360.517822265625
+      ],
+      "colormap": "sdoaia193",
+      "sources": [
+        {
+          "file": "AIA20190702_1800_0193.fits",
+          "time": "2019-07-02T18:00:04.840",
+          "age_days": -0.0,
+          "coverage": 0.3093
+        },
+        {
+          "file": "AIA20190701_0000_0193.fits",
+          "time": "2019-07-01T00:00:04.850",
+          "age_days": 1.75,
+          "coverage": 0.049
+        },
+        {
+          "file": "AIA20190629_0000_0193.fits",
+          "time": "2019-06-29T00:00:04.846",
+          "age_days": 3.75,
+          "coverage": 0.0559
+        },
+        {
+          "file": "AIA20190627_0000_0193.fits",
+          "time": "2019-06-27T00:00:04.835",
+          "age_days": 5.75,
+          "coverage": 0.056
+        },
+        {
+          "file": "AIA20190625_0000_0193.fits",
+          "time": "2019-06-25T00:00:04.843",
+          "age_days": 7.75,
+          "coverage": 0.056
+        },
+        {
+          "file": "AIA20190623_0000_0193.fits",
+          "time": "2019-06-23T00:00:04.843",
+          "age_days": 9.75,
+          "coverage": 0.056
+        },
+        {
+          "file": "AIA20190621_0000_0193.fits",
+          "time": "2019-06-21T00:00:04.843",
+          "age_days": 11.75,
+          "coverage": 0.056
+        },
+        {
+          "file": "AIA20190619_0000_0193.fits",
+          "time": "2019-06-19T00:00:04.840",
+          "age_days": 13.75,
+          "coverage": 0.056
+        },
+        {
+          "file": "AIA20190617_0000_0193.fits",
+          "time": "2019-06-17T00:00:04.840",
+          "age_days": 15.75,
+          "coverage": 0.0556
+        },
+        {
+          "file": "AIA20190615_0000_0193.fits",
+          "time": "2019-06-15T00:00:04.850",
+          "age_days": 17.75,
+          "coverage": 0.0329
+        },
+        {
+          "file": "AIA20190613_0000_0193.fits",
+          "time": "2019-06-13T00:00:04.840",
+          "age_days": 19.75,
+          "coverage": 0.0201
+        },
+        {
+          "file": "AIA20190611_0000_0193.fits",
+          "time": "2019-06-11T00:00:04.830",
+          "age_days": 21.75,
+          "coverage": 0.0134
+        },
+        {
+          "file": "AIA20190609_0000_0193.fits",
+          "time": "2019-06-09T00:00:04.840",
+          "age_days": 23.75,
+          "coverage": 0.009
+        },
+        {
+          "file": "AIA20190607_0000_0193.fits",
+          "time": "2019-06-07T00:00:04.840",
+          "age_days": 25.75,
+          "coverage": 0.006
+        },
+        {
+          "file": "AIA20190605_0000_0193.fits",
+          "time": "2019-06-05T00:00:04.840",
+          "age_days": 27.75,
+          "coverage": 0.0038
+        }
+      ]
+    },
+    "euv_304": {
+      "kind": "euv",
+      "wavelength_angstrom": 304,
+      "file": "euv_304.npy",
+      "age_file": "euv_304_age.npy",
+      "unit": "DN/s",
+      "scale": "log",
+      "display_range": [
+        1.0977561473846436,
+        9.530221939086914
+      ],
+      "colormap": "sdoaia304",
+      "sources": [
+        {
+          "file": "AIA20190702_1800_0304.fits",
+          "time": "2019-07-02T18:00:05.130",
+          "age_days": -0.0,
+          "coverage": 0.3093
+        },
+        {
+          "file": "AIA20190701_0000_0304.fits",
+          "time": "2019-07-01T00:00:05.130",
+          "age_days": 1.75,
+          "coverage": 0.049
+        },
+        {
+          "file": "AIA20190629_0000_0304.fits",
+          "time": "2019-06-29T00:00:05.129",
+          "age_days": 3.75,
+          "coverage": 0.0559
+        },
+        {
+          "file": "AIA20190627_0000_0304.fits",
+          "time": "2019-06-27T00:00:05.129",
+          "age_days": 5.75,
+          "coverage": 0.056
+        },
+        {
+          "file": "AIA20190625_0000_0304.fits",
+          "time": "2019-06-25T00:00:05.130",
+          "age_days": 7.75,
+          "coverage": 0.056
+        },
+        {
+          "file": "AIA20190623_0000_0304.fits",
+          "time": "2019-06-23T00:00:05.122",
+          "age_days": 9.75,
+          "coverage": 0.056
+        },
+        {
+          "file": "AIA20190621_0000_0304.fits",
+          "time": "2019-06-21T00:00:05.130",
+          "age_days": 11.75,
+          "coverage": 0.056
+        },
+        {
+          "file": "AIA20190619_0000_0304.fits",
+          "time": "2019-06-19T00:00:05.130",
+          "age_days": 13.75,
+          "coverage": 0.056
+        },
+        {
+          "file": "AIA20190617_0000_0304.fits",
+          "time": "2019-06-17T00:00:05.130",
+          "age_days": 15.75,
+          "coverage": 0.0556
+        },
+        {
+          "file": "AIA20190615_0000_0304.fits",
+          "time": "2019-06-15T00:00:05.130",
+          "age_days": 17.75,
+          "coverage": 0.0329
+        },
+        {
+          "file": "AIA20190613_0000_0304.fits",
+          "time": "2019-06-13T00:00:05.120",
+          "age_days": 19.75,
+          "coverage": 0.0201
+        },
+        {
+          "file": "AIA20190611_0000_0304.fits",
+          "time": "2019-06-11T00:00:05.130",
+          "age_days": 21.75,
+          "coverage": 0.0134
+        },
+        {
+          "file": "AIA20190609_0000_0304.fits",
+          "time": "2019-06-09T00:00:05.130",
+          "age_days": 23.75,
+          "coverage": 0.009
+        },
+        {
+          "file": "AIA20190607_0000_0304.fits",
+          "time": "2019-06-07T00:00:05.130",
+          "age_days": 25.75,
+          "coverage": 0.006
+        },
+        {
+          "file": "AIA20190605_0000_0304.fits",
+          "time": "2019-06-05T00:00:05.130",
+          "age_days": 27.75,
+          "coverage": 0.0038
+        }
+      ]
+    },
+    "br_surface": {
+      "kind": "magnetogram",
+      "file": "br_surface.npy",
+      "unit": "G",
+      "scale": "linear_symmetric",
+      "display_range": [
+        -8.564077552216263,
+        8.564077552216263
+      ],
+      "colormap": "gray"
+    },
+    "br_source_surface": {
+      "kind": "source_surface",
+      "file": "br_source.npy",
+      "unit": "G",
+      "scale": "linear_symmetric",
+      "display_range": [
+        -0.16636103986841844,
+        0.16636103986841844
+      ],
+      "colormap": "RdBu_r"
+    }
+  },
+  "fieldlines": {
+    "points": "lines_points.npy",
+    "offsets": "lines_offsets.npy",
+    "bmag": "lines_bmag.npy",
+    "polarity": "lines_polarity.npy",
+    "seed_kind": "lines_seed_kind.npy",
+    "count": 1450,
+    "open_count": 473,
+    "bmag_range": [
+      0.026289017871022224,
+      13.55624008178711
+    ]
+  },
+  "field_grid": {
+    "file": "bgrid.npy",
+    "layout": "[rho, s, phi, xyz]; phi_i = i*2pi/n_phi, s_j = -1 + 2j/(n_s-1), rho_k = k*ln(rss)/(n_rho-1)",
+    "n_phi": 180,
+    "n_s": 91,
+    "n_rho": 31,
+    "unit": "G"
+  }
+}

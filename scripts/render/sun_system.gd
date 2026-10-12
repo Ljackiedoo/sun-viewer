@@ -52,6 +52,8 @@ var rotation_axis: MeshInstance3D
 var earth_marker: Node3D
 var info_label: Label3D
 
+var _line_generation := 0
+var _line_tasks: Array[int] = []
 var _surface_mat: ShaderMaterial
 var _source_mat: ShaderMaterial
 var _line_mat: StandardMaterial3D
@@ -68,6 +70,7 @@ func _ready() -> void:
 	_surface_mat = ShaderMaterial.new()
 	_surface_mat.shader = SURFACE_SHADER
 	_surface_mat.set_shader_parameter("age_colormap", Colormap.texture("viridis"))
+	Colormap.sample("inferno", 0.0)   # warm the CPU colour table before worker threads use it
 	surface = MeshInstance3D.new()
 	_add(surface, carrington, "Surface")
 	surface.mesh = _sphere(1.0, 192, 96)
@@ -201,8 +204,33 @@ func set_earth_marker(on: bool) -> void:
 	earth_marker.visible = on
 
 
+## Rebuilds the PFSS line mesh on a worker thread (a full snapshot has a few
+## hundred thousand vertices; building them on the main thread would stutter in VR).
+## Results from superseded requests are dropped.
 func rebuild_field_lines() -> void:
-	field_lines.mesh = FieldLineMesh.build(snapshot.lines, line_options) if snapshot != null else null
+	_line_generation += 1
+	if snapshot == null:
+		field_lines.mesh = null
+		return
+	var gen := _line_generation
+	var lines := snapshot.lines
+	var opt := line_options.copy()
+	_line_tasks.append(WorkerThreadPool.add_task(func() -> void:
+		var arrays := FieldLineMesh.build_arrays(lines, opt)
+		_on_lines_built.call_deferred(gen, arrays)))
+
+
+func _on_lines_built(gen: int, arrays: Array) -> void:
+	if gen == _line_generation:
+		field_lines.mesh = FieldLineMesh.mesh_from_arrays(arrays)
+
+
+func _process(_delta: float) -> void:
+	# Worker tasks must be waited on once finished to release them.
+	for i in range(_line_tasks.size() - 1, -1, -1):
+		if WorkerThreadPool.is_task_completed(_line_tasks[i]):
+			WorkerThreadPool.wait_for_task_completion(_line_tasks[i])
+			_line_tasks.remove_at(i)
 
 
 # ------------------------------------------------------------------ picking & seeding

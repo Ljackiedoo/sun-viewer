@@ -23,6 +23,7 @@ var _log: RichTextLabel
 var _build_button: Button
 var _date := {}             # stepper name -> Stepper
 var _updating := false      # guards against feedback loops when syncing widgets
+var _date_initialised := false
 
 
 func setup(app_: SunViewerApp) -> void:
@@ -125,7 +126,7 @@ func _build_lines_tab() -> Control:
 			opt.show_seed_kinds[k] = on
 			app.sun.rebuild_field_lines())
 
-	_slider(box, "Density", 0.05, 1.0, 1.0, 0.05, _option_setter("density"))
+	_slider(box, "Density", 0.05, 1.0, opt.density, 0.05, _option_setter("density"))
 
 	_section(box, "Colour by")
 	_choice(box, ["Polarity", "|B|", "Seed type"], 0, _option_setter("color_mode"))
@@ -237,10 +238,13 @@ func _on_snapshot_shown(s: Snapshot) -> void:
 		b.toggle_mode = true
 		b.button_group = group
 		b.button_pressed = key == app.sun.surface_layer
-	# Default the download date to the snapshot being viewed.
-	var dt := Time.get_datetime_dict_from_unix_time(int(s.unix_time))
-	for k in ["year", "month", "day", "hour"]:
-		_date[k].set_value(dt[k])
+	# Default the download date to the first snapshot viewed (only once, so
+	# playback doesn't overwrite what the user is typing).
+	if not _date_initialised:
+		_date_initialised = true
+		var dt := Time.get_datetime_dict_from_unix_time(int(s.unix_time))
+		for k in ["year", "month", "day", "hour"]:
+			_date[k].set_value(dt[k])
 
 
 func _refresh_snapshot_list() -> void:

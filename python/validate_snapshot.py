@@ -9,7 +9,8 @@ Checks
   2. Open-line footpoint polarity matches sign(Br) of the surface texture
      (catches texture orientation / longitude offsets).
   3. Bright EUV pixels coincide with strong |Br| on the front side
-     (catches EUV-vs-magnetogram misregistration).
+     (catches EUV-vs-magnetogram misregistration; skipped for a quiet Sun
+     without active regions, where the correlation is meaningless).
 """
 import argparse
 import json
@@ -102,14 +103,22 @@ def main():
         h, w = e.shape
         brr = br[(np.arange(h) * br.shape[0]) // h][:, (np.arange(w) * br.shape[1]) // w]
         m = np.isfinite(e) & (age < 0.5) & (e > 0)
-        c = np.corrcoef(np.log(e[m]), np.abs(brr[m]))[0, 1]
-        # Shifting the EUV by 90 degrees should destroy the correlation.
-        e_shift = np.roll(e, w // 4, axis=1)
-        m2 = m & np.isfinite(e_shift) & (e_shift > 0)
-        c2 = np.corrcoef(np.log(e_shift[m2]), np.abs(brr[m2]))[0, 1]
-        print(f"[3] {key}: corr(log I, |Br|) = {c:.3f} (vs {c2:.3f} when rolled 90 deg); "
-              f"coverage {np.isfinite(e).mean():.2f}")
-        ok &= c > c2 + 0.1
+        # Cross-correlate log(I) with |Br| for longitude shifts of the EUV map;
+        # a correctly registered map peaks at (or within one step of) zero shift.
+        shifts = np.arange(-30, 31, 2)
+        corr = []
+        for sh in shifts:
+            e_s = np.roll(e, int(round(sh / 360.0 * w)), axis=1)
+            mm = m & np.isfinite(e_s) & (e_s > 0)
+            corr.append(np.corrcoef(np.log(e_s[mm]), np.abs(brr[mm]))[0, 1])
+        corr = np.array(corr)
+        best = int(shifts[np.argmax(corr)])
+        # Only meaningful when there are active regions (strong |Br|) on the front side.
+        active = np.percentile(np.abs(brr[m]), 99.9) > 100.0
+        print(f"[3] {key}: corr(log I, |Br|) = {corr[shifts == 0][0]:.3f}, peak at {best:+d} deg shift; "
+              f"coverage {np.isfinite(e).mean():.2f}" + ("" if active else "  [quiet Sun: not checked]"))
+        if active:
+            ok &= abs(best) <= 2
 
     print("ALL CHECKS PASSED" if ok else "SOME CHECKS FAILED")
 

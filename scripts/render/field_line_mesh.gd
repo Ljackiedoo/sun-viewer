@@ -17,15 +17,32 @@ class Options:
 	var show_open_positive := true
 	var show_open_negative := true
 	var show_seed_kinds := [true, true, true]   # FieldLineSet.Seed order
-	var density := 1.0                          # fraction of lines drawn
+	var density := 0.5                          # fraction of lines drawn
 	var color_mode := ColorMode.POLARITY
+
+	func copy() -> Options:
+		var o := Options.new()
+		o.show_closed = show_closed
+		o.show_open_positive = show_open_positive
+		o.show_open_negative = show_open_negative
+		o.show_seed_kinds = show_seed_kinds.duplicate()
+		o.density = density
+		o.color_mode = color_mode
+		return o
 
 
 static func build(lines: FieldLineSet, opt: Options) -> ArrayMesh:
+	var arrays := build_arrays(lines, opt)
+	return _mesh(arrays[0], arrays[1])
+
+
+## Vertex + colour arrays only (safe to run on a worker thread).
+## Returns [PackedVector3Array, PackedColorArray].
+static func build_arrays(lines: FieldLineSet, opt: Options) -> Array:
 	var verts := PackedVector3Array()
 	var colors := PackedColorArray()
 	if lines == null:
-		return null
+		return [verts, colors]
 	var n := lines.line_count()
 	# Deterministic thinning: keep every k-th line so density changes are stable.
 	var stride := maxi(1, int(round(1.0 / clampf(opt.density, 0.01, 1.0))))
@@ -51,7 +68,11 @@ static func build(lines: FieldLineSet, opt: Options) -> ArrayMesh:
 			else:
 				colors.append(base)
 				colors.append(base)
-	return _mesh(verts, colors)
+	return [verts, colors]
+
+
+static func mesh_from_arrays(arrays: Array) -> ArrayMesh:
+	return _mesh(arrays[0], arrays[1])
 
 
 ## Mesh for user-seeded lines (single colour, one PackedVector3Array per line).
