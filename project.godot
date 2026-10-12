@@ -11,6 +11,7 @@ config_version=5
 [application]
 
 config/name="SunViewerClaude"
+run/main_scene="res://scenes/main.tscn"
 config/features=PackedStringArray("4.7", "Forward Plus")
 config/icon="res://icon.svg"
 
@@ -30,4 +31,16 @@ version_control/autoload_on_startup=true
 
 [rendering]
 
-rendering_device/driver.windows="d3d12"
+rendering_device/driver.windows="vulkan"
+anti_aliasing/quality/msaa_3d=2
+
+[sun_viewer]
+
+pipeline/python_executable="res://python/.venv/Scripts/python.exe"
+pipeline/build_script="res://python/build_snapshot.py"
+
+[xr]
+
+openxr/enabled=true
+openxr/startup_alert=false
+shaders/enabled=true

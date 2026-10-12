@@ -1,0 +1,47 @@
+[gd_scene load_steps=10 format=3]
+
+[ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
+[ext_resource type="Script" path="res://scripts/render/sun_system.gd" id="2_sun"]
+[ext_resource type="Script" path="res://scripts/data/snapshot_library.gd" id="3_lib"]
+[ext_resource type="Script" path="res://scripts/data/pipeline_runner.gd" id="4_run"]
+[ext_resource type="Shader" path="res://shaders/starfield.gdshader" id="5_stars"]
+[ext_resource type="Shader" path="res://shaders/floor_grid.gdshader" id="6_floor"]
+
+[sub_resource type="ShaderMaterial" id="sky_mat"]
+shader = ExtResource("5_stars")
+
+[sub_resource type="Sky" id="sky"]
+sky_material = SubResource("sky_mat")
+
+[sub_resource type="Environment" id="env"]
+background_mode = 2
+sky = SubResource("sky")
+ambient_light_source = 2
+ambient_light_color = Color(0.35, 0.35, 0.4, 1)
+tonemap_mode = 0
+
+[sub_resource type="ShaderMaterial" id="floor_mat"]
+render_priority = -1
+shader = ExtResource("6_floor")
+
+[sub_resource type="PlaneMesh" id="floor_mesh"]
+size = Vector2(8, 8)
+
+[node name="Main" type="Node3D"]
+script = ExtResource("1_main")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("env")
+
+[node name="Floor" type="MeshInstance3D" parent="."]
+mesh = SubResource("floor_mesh")
+surface_material_override/0 = SubResource("floor_mat")
+
+[node name="SunSystem" type="Node3D" parent="."]
+script = ExtResource("2_sun")
+
+[node name="SnapshotLibrary" type="Node" parent="."]
+script = ExtResource("3_lib")
+
+[node name="PipelineRunner" type="Node" parent="."]
+script = ExtResource("4_run")

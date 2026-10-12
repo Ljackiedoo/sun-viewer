@@ -18,6 +18,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+# One output stream only: Godot reads stdout, and an unread stderr pipe could
+# fill up and block the process.
+sys.stderr = sys.stdout
 
 from sunpipe import progress as P                                   # noqa: E402
 from sunpipe.config import PipelineConfig                           # noqa: E402

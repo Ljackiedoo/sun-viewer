@@ -72,7 +72,7 @@ def write_snapshot(out_root: Path, t, meta: dict, euv: dict, br_surface: np.ndar
         "file": _save(tmp, "br_surface.npy", br_surface, np.float16),
         "unit": "G", "scale": "linear_symmetric",
         "display_range": [-min(bmax, 50.0), min(bmax, 50.0)],
-        "colormap": "hmimag",
+        "colormap": "gray",
     }
     smax = float(np.nanmax(np.abs(br_source)))
     layers["br_source_surface"] = {
