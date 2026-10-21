@@ -5,3 +5,4 @@ reproject>=0.14
 scipy
 numpy
 astropy
+sunpy-soar>=1.11
