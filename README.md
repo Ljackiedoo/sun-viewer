@@ -92,6 +92,16 @@ snapshots during playback. *Science* shows the exact colour tables and thin
 lines. *Powerful* targets desktop GPUs; *Performance* (fewer lines, no relief,
 less bloom) targets standalone headsets and integrated GPUs.
 
+**Extra sharp snapshots.** `build_snapshot.py --hires` (or *Extra sharp* under
+*Get new data*) builds 4096 x 2048 textures, using the full-resolution AIA
+images (via the Virtual Solar Observatory, ~12 MB each) for the Earth-facing
+side. About 4 minutes per snapshot and roughly 3x the memory: desktop only.
+
+**How the far side keeps its detail.** Images are blended in two bands: the
+coarse brightness is averaged (no seams), the fine detail comes from the single
+best view of each pixel (`euv.py`, two-band blending). Averaging views taken
+days apart would blur the quickly changing quiet-Sun detail.
+
 **Time playback.** Play runs continuously: solar time advances at a chosen
 number of days per second, and every frame shows the Sun interpolated between
 the two neighbouring snapshots (smooth rotation, cross-faded images, field

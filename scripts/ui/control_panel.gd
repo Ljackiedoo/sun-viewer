@@ -51,8 +51,10 @@ var _series_box: VBoxContainer
 var _every_hours := 24.0
 var _summary: Label
 var _quick: CheckButton
+var _hires: CheckButton
 var _log_toggle: CheckButton
 var _corona_toggle: Control
+var _clouds_toggle: Control
 var _science_box: VBoxContainer
 var _snapshot_list: ItemList
 var _progress: ProgressBar
@@ -198,6 +200,7 @@ func _build_field(box: VBoxContainer) -> void:
 	_slider(box, "How many lines", 0.1, 1.0, sun.line_options.density, 0.05, _option_setter("density"))
 	_toggle(box, "current_sheet", sun.show_current_sheet, sun.set_current_sheet)
 	_corona_toggle = _toggle(box, "corona", sun.show_corona, sun.set_corona)
+	_clouds_toggle = _toggle(box, "clouds", sun.show_clouds, sun.set_clouds)
 	_toggle(box, "animate", sun.animate, sun.set_animate)
 	box.add_child(_label("Tip: point at the Sun and pull the trigger (or left-click) to draw "
 		+ "the field line starting there.", SMALL, MUTED, true))
@@ -229,7 +232,7 @@ func _build_time(box: VBoxContainer) -> void:
 	_range_to = _range_row(box, "To", func(d): app.set_range(app.range_lo, _range_hi_index() + d))
 	var buttons := HBoxContainer.new()
 	box.add_child(buttons)
-	_button(buttons, "All days", func(): app.set_range(0, app.library.snapshots.size() - 1))
+	_button(buttons, "All snapshots", func(): app.set_range(0, app.library.snapshots.size() - 1))
 	_button(buttons, "Prepare now", app.prepare_range)
 	_prepare_bar = ProgressBar.new()
 	_prepare_bar.custom_minimum_size.y = 18
@@ -319,6 +322,10 @@ func _build_data(box: VBoxContainer) -> void:
 	_quick.text = "Quick preview (fewer field lines)"
 	_quick.toggled.connect(func(_on): _update_summary())
 	box.add_child(_quick)
+	_hires = CheckButton.new()
+	_hires.text = "Extra sharp (4096 px; desktop computers only)"
+	_hires.toggled.connect(func(_on): _update_summary())
+	box.add_child(_hires)
 	_summary = _label("", FONT - 1, ACCENT, true)
 	box.add_child(_summary)
 
@@ -486,6 +493,7 @@ func _sync_view() -> void:
 	_quality_buttons[0].set_pressed_no_signal(app.sun.quality == SunSystem.Quality.POWERFUL)
 	_quality_buttons[1].set_pressed_no_signal(app.sun.quality == SunSystem.Quality.PERFORMANCE)
 	_corona_toggle.visible = explore
+	_clouds_toggle.visible = explore
 	_science_box.visible = not explore
 	if _cards_box.get_child_count() != app.sun.surface_layers().size():
 		_rebuild_cards()
@@ -538,7 +546,7 @@ func _on_playback_changed() -> void:
 	else:
 		var over := " (limited to %d at this quality setting)" % app.max_range_size() if app.range_indices().size() >= app.max_range_size() else ""
 		_prepare_label.text = "%d snapshots%s. They are loaded into memory when you press Play (about %d MB)." % [
-			n, over, n * 25]
+			n, over, int(app.range_memory_mb())]
 
 
 func _on_play_time(unix_time: float) -> void:
@@ -560,7 +568,7 @@ func _update_summary() -> void:
 	var t := Time.get_unix_time_from_datetime_dict(d)
 	var first := Time.get_datetime_dict_from_unix_time(t)
 	var n: int = _date["count"].value if _series else 1
-	var minutes := ceili(n * (0.7 if _quick.button_pressed else 1.5))
+	var minutes := ceili(n * (0.5 if _quick.button_pressed else 1.0) + (1.5 if _hires.button_pressed else 0.0))
 	if not _series:
 		_summary.text = "1 snapshot: %d %s %d, %02d:00 UT. Takes about %d minute%s." % [
 			first["day"], MONTHS[first["month"] - 1], first["year"], first["hour"], minutes,
@@ -621,7 +629,7 @@ func _start_build(quick: bool) -> void:
 	var start := Time.get_datetime_string_from_unix_time(t).substr(0, 16)
 	_log.clear()
 	var n: int = _date["count"].value if _series else 1
-	app.runner.build(start, n, _every_hours, quick)
+	app.runner.build(start, n, _every_hours, quick, _hires.button_pressed)
 
 
 func _set_building(on: bool) -> void:

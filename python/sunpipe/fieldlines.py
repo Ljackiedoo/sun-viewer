@@ -90,13 +90,10 @@ def clean_line(xyz: np.ndarray, spacing: float = 0.01, foot_r: float = 1.006) ->
     """
     if len(xyz) < 4:
         return xyz
-    kept = [xyz[0]]
-    for q in xyz[1:]:
-        if np.linalg.norm(q - kept[-1]) >= 0.4 * spacing:
-            kept.append(q)
-    if np.linalg.norm(xyz[-1] - kept[-1]) > 0:
-        kept[-1] = xyz[-1]
-    p = np.asarray(kept)
+    # One point per 0.4 * spacing of arc length (collapses crawling steps).
+    arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(xyz, axis=0), axis=1))])
+    _, first = np.unique(np.floor(arc / (0.4 * spacing)), return_index=True)
+    p = xyz[np.union1d(first, [len(xyz) - 1])]
     r = np.linalg.norm(p, axis=1)
     up = np.flatnonzero(r >= foot_r)
     if len(up) >= 2:
@@ -146,8 +143,11 @@ def trace(output: "pfss.Output", br_map, cfg) -> dict:
     for fl, k in zip(flines, seed_kind):
         if len(fl) < cfg.min_points:
             continue
-        c = fl.coords
-        xyz = clean_line(np.stack([c.cartesian.x, c.cartesian.y, c.cartesian.z], axis=-1).to_value(u.R_sun))
+        # The solver's own Cartesian points: with the map rolled to start at
+        # lon 0 (magnetogram.py) they are Carrington-Cartesian in R_sun, and
+        # skipping one SkyCoord per line saves ~15 s per snapshot.
+        # (validate_snapshot.py checks lines against the B grid.)
+        xyz = clean_line(np.stack([fl._x, fl._y, fl._z], axis=-1))
         pts.append(xyz)
         offs.append(offs[-1] + len(xyz))
         pol.append(int(fl.polarity))

@@ -42,9 +42,20 @@ uniform float limb_brightening = 0.6;
 uniform vec3 rim_color : source_color = vec3(1.0, 0.55, 0.2);
 uniform float rim_strength = 1.4;
 uniform float shimmer = 0.0;              // plasma detail amplitude: 0 = off
-uniform float detail_scale = 70.0;        // plasma cells per radian (granulation-like scale)
+uniform float detail_scale = 40.0;        // plasma cells per radian (granulation-like scale)
 uniform float detail_relief = 0.8;        // how strongly the plasma detail bumps the surface
 uniform float boil_speed = 0.08;
+// Depth (parallax occlusion mapping): brightness is read as height, bright on
+// top, dark lanes deep. The surface is ray-marched per pixel, so deep regions
+// slide behind higher ones as the view changes (real stereo depth in VR).
+uniform int depth_steps = 0;              // 0 = off
+uniform float depth_scale = 0.02;         // depth of the darkest lanes, in R_sun
+uniform float depth_darkening = 0.5;      // deep regions are shaded darker
+// Clouds (sun_clouds.gdshader) float above the surface; their shadows fall here.
+uniform float cloud_height = 0.015;       // R_sun above the surface
+uniform float cloud_threshold = 0.42;
+uniform float cloud_softness = 0.35;
+uniform float cloud_shadow = 0.0;         // 0 = no shadows
 
 // --- overlays ----------------------------------------------------------------
 uniform bool show_age = false;
@@ -87,6 +98,22 @@ float level(vec2 uv) {
 		}
 	}
 	return clamp(t, 0.0, 1.0);
+}
+
+// Brightness of the cloud source (171 A in the composite, else the layer itself), 0..1.
+float cloud_level(vec2 uv) {
+	if (!use_composite) {
+		return level(uv);
+	}
+	float c = texture(comp_tex, uv).r;
+	float cp = texture(comp_prev, uv).r;
+	if (isnan(cp) || blend >= 0.999) cp = c;
+	if (isnan(c)) return 0.0;
+	return clamp(mix(map_value(cp, comp_range, 0), map_value(c, comp_range, 0), blend), 0.0, 1.0);
+}
+
+float cloud_density(vec2 uv) {
+	return smoothstep(cloud_threshold, cloud_threshold + cloud_softness, cloud_level(uv));
 }
 
 vec2 lonlat_uv(vec3 p) {
@@ -140,6 +167,45 @@ void fragment() {
 	vec3 n_geo = normalize(to_view * p);
 	float mu = clamp(dot(n_geo, normalize(VIEW)), 0.0, 1.0);
 
+	vec3 e_lon = vec3(-sin(lon), cos(lon), 0.0);
+	vec3 e_lat = vec3(-sin(lat) * cos(lon), -sin(lat) * sin(lon), cos(lat));
+	float depth = 0.0;                    // 0 = top of the height field, 1 = deepest
+	if (explore && depth_steps > 0 && t >= 0.0) {
+		// Parallax occlusion mapping in the local tangent frame (east, north, up).
+		vec3 cam = (inverse(MODEL_MATRIX) * vec4(CAMERA_POSITION_WORLD, 1.0)).xyz;
+		vec3 v = normalize(cam - carrington_pos);
+		float up = dot(v, p);
+		// Less depth towards the limb, where grazing rays would shift too far.
+		float scale = depth_scale * smoothstep(0.12, 0.6, up);
+		vec2 shift = -vec2(dot(v, e_lon), dot(v, e_lat)) / max(up, 0.12) * scale;   // R_sun at full depth
+		vec2 full = vec2(shift.x / (TAU * max(cos(lat), 0.15)), -shift.y / PI);    // in uv
+		float n = float(depth_steps);
+		vec2 step_uv = full / n;
+		vec2 cur = uv;
+		float cur_d = 0.0;
+		float map_d = 1.0 - max(level(cur), 0.0);
+		float prev_map = map_d;
+		float prev_d = 0.0;
+		for (int i = 0; i < 48; i++) {
+			if (i >= depth_steps || cur_d >= map_d) {
+				break;
+			}
+			prev_map = map_d;
+			prev_d = cur_d;
+			cur += step_uv;
+			cur_d += 1.0 / n;
+			map_d = 1.0 - max(level(cur), 0.0);
+		}
+		// Refine between the last two samples.
+		float after = map_d - cur_d;
+		float before = prev_map - prev_d;
+		float w = clamp(after / (after - before + 1e-6), 0.0, 1.0);
+		uv = mix(cur, cur - step_uv, w);
+		uv = vec2(fract(uv.x), clamp(uv.y, 0.0, 1.0));
+		depth = mix(cur_d, prev_d, w);
+		t = level(uv);
+	}
+
 	vec3 col;
 	if (t < 0.0) {
 		col = nodata_color;
@@ -155,8 +221,6 @@ void fragment() {
 		float k = relief * 6.0 * tex_size.x / 1024.0;
 		float tx = level(uv + vec2(duv.x, 0.0)) - level(uv - vec2(duv.x, 0.0));
 		float ty = level(uv - vec2(0.0, duv.y)) - level(uv + vec2(0.0, duv.y));
-		vec3 e_lon = vec3(-sin(lon), cos(lon), 0.0);
-		vec3 e_lat = vec3(-sin(lat) * cos(lon), -sin(lat) * sin(lon), cos(lat));
 		vec3 grad = k * (tx / max(cos(lat), 0.15) * e_lon + ty * e_lat);
 		float cells = 0.5;
 		if (shimmer > 0.0) {
@@ -171,10 +235,20 @@ void fragment() {
 		vec3 n_v = normalize(to_view * n_bump);
 		vec3 light = normalize(vec3(-0.45, 0.55, 0.7));
 		float shade = mix(1.0, 0.5 + 0.8 * max(dot(n_v, light), 0.0), clamp(relief, 0.0, 1.0));
+		shade *= 1.0 - depth_darkening * pow(depth, 1.5);          // deep lanes are darker
+		if (cloud_shadow > 0.0) {
+			// Shadow of the cloud layer: look up the clouds towards the light.
+			vec3 lm = normalize(transpose(to_view) * light);
+			float lup = max(dot(lm, p), 0.25);
+			vec2 ls = vec2(dot(lm, e_lon), dot(lm, e_lat)) / lup * cloud_height;
+			vec2 suv = uv + vec2(ls.x / (TAU * max(cos(lat), 0.15)), -ls.y / PI);
+			shade *= 1.0 - cloud_shadow * cloud_density(vec2(fract(suv.x), clamp(suv.y, 0.0, 1.0)));
+		}
 
 		// Plasma cells also modulate brightness, more on bright (active) areas.
 		float s = clamp(t + shimmer * 4.0 * (cells - 0.5) * (0.3 + 0.7 * t), 0.0, 1.0);
-		col = texture(colormap, vec2(s, 0.5)).rgb * shade;
+		// Stronger contrast than the data scale: deep lanes dark, bright areas glowing.
+		col = texture(colormap, vec2(mix(s, smoothstep(0.05, 0.97, s), 0.6), 0.5)).rgb * shade;
 		col *= 1.0 + hdr_gain * pow(s, 5.0);                       // active regions bloom
 		col *= 1.0 + limb_brightening * pow(1.0 - mu, 2.0);         // EUV limb brightening
 		col += rim_color * rim_strength * pow(1.0 - mu, 5.0);       // glowing edge

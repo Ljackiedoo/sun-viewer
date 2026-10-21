@@ -39,6 +39,8 @@ const CORONA_SHADER := preload("res://shaders/corona.gdshader")
 const SHEET_SHADER := preload("res://shaders/current_sheet.gdshader")
 const CHROMO_SHADER := preload("res://shaders/chromosphere.gdshader")
 const CHROMO_RADIUS := 1.025
+const CLOUD_SHADER := preload("res://shaders/sun_clouds.gdshader")
+const CLOUD_HEIGHT := 0.015                 ## R_sun above the surface
 ## Pseudo-layer key of the Explore-style composite (304 + 171 A, warm palette).
 const COMPOSITE := "sun"
 const SEED_RADIUS := 1.01
@@ -63,6 +65,7 @@ var graticule := false
 var source_opacity := 0.25
 var source_hcs_only := false
 var show_corona := true
+var show_clouds := true
 var show_current_sheet := true
 var animate := true                       ## pulses along lines, surface shimmer, sheet flow
 var show_synthetic := false               ## hatch regions filled by texture synthesis
@@ -76,6 +79,7 @@ var carrington: Node3D
 var surface: MeshInstance3D
 var corona: MeshInstance3D
 var chromosphere: MeshInstance3D
+var clouds: MeshInstance3D
 var source_surface: MeshInstance3D
 var current_sheet: MeshInstance3D
 var current_sheet_prev: MeshInstance3D
@@ -96,6 +100,7 @@ var _surface_mat: ShaderMaterial
 var _source_mat: ShaderMaterial
 var _corona_mat: ShaderMaterial
 var _chromo_mat: ShaderMaterial
+var _cloud_mat: ShaderMaterial
 var _sheet_mat: ShaderMaterial
 var _sheet_prev_mat: ShaderMaterial
 var _mesh_cache := {}                     # snapshot id -> {key, ribbons, sheet}
@@ -103,6 +108,7 @@ var _prebuilding := {}                    # snapshot id -> options key being bui
 var _playing_pair: Array = []             # [a, b] while show_blend() drives the view
 var _corona_source: Snapshot
 var _last_options_key := ""
+var _euv_layer := true
 var _ribbon_mat: ShaderMaterial
 var _ribbon_prev_mat: ShaderMaterial
 var _seed_mat: ShaderMaterial
@@ -133,7 +139,13 @@ func _ready() -> void:
 	_surface_mat.set_shader_parameter("age_colormap", Colormap.texture("viridis"))
 	surface = _mesh_instance("Surface", _sphere(1.0, 192, 96), _surface_mat)
 
+	_cloud_mat = ShaderMaterial.new()
+	_cloud_mat.shader = CLOUD_SHADER
+	_cloud_mat.render_priority = 0
+	clouds = _mesh_instance("Clouds", _sphere(1.0 + CLOUD_HEIGHT, 192, 96), _cloud_mat)
+
 	_chromo_mat = ShaderMaterial.new()
+	_chromo_mat.render_priority = 1
 	_chromo_mat.shader = CHROMO_SHADER
 	chromosphere = _mesh_instance("Chromosphere", _sphere(CHROMO_RADIUS, 192, 96), _chromo_mat)
 
@@ -159,6 +171,8 @@ func _ready() -> void:
 	_ribbon_mat = _new_ribbon_material()
 	_ribbon_prev_mat = _new_ribbon_material()
 	_seed_mat = _new_ribbon_material()
+	for mat in [_ribbon_mat, _ribbon_prev_mat, _seed_mat]:
+		mat.render_priority = 2
 	field_lines = _mesh_instance("FieldLines", null, _ribbon_mat)
 	field_lines_prev = _mesh_instance("FieldLinesPrev", null, _ribbon_prev_mat)
 	seed_lines = _mesh_instance("SeedLines", null, _seed_mat)
@@ -248,7 +262,7 @@ func show_blend(a: Snapshot, b: Snapshot, f: float) -> void:
 		info_label.text = b.label()
 		snapshot_shown.emit(b)
 	orientation_node.basis = Basis(orientation_for(a).slerp(orientation_for(b), f))
-	_surface_mat.set_shader_parameter("blend", f)
+	_set_blend(f)
 	_ribbon_mat.set_shader_parameter("fade", f)
 	_ribbon_prev_mat.set_shader_parameter("fade", 1.0 - f)
 	_sheet_mat.set_shader_parameter("fade", f)
@@ -331,10 +345,20 @@ func _apply_surface_layer(keep_transition := true, from: Snapshot = null) -> voi
 	if composite:
 		m.set_shader_parameter("comp_prev", prev.texture("euv_171") if prev != null else snapshot.texture("euv_171"))
 	if prev == null:
-		m.set_shader_parameter("blend", 1.0)
+		_set_blend(1.0)
 	elif _playing_pair.is_empty():
-		m.set_shader_parameter("blend", _blend)
+		_set_blend(_blend)
 	# Overlays are read from disk only when switched on.
+	# Clouds: the hot loops (171 A) in the combined view, else the layer itself.
+	var cloud_layer := "euv_171" if composite else layer
+	var cmeta := snapshot.layer_meta(cloud_layer)
+	var cr: Array = cmeta["display_range"]
+	_cloud_mat.set_shader_parameter("cloud_tex", snapshot.texture(cloud_layer))
+	_cloud_mat.set_shader_parameter("cloud_prev", prev.texture(cloud_layer) if prev != null and prev.has_layer(cloud_layer) else snapshot.texture(cloud_layer))
+	_cloud_mat.set_shader_parameter("cloud_range", Vector2(cr[0], cr[1]))
+	_cloud_mat.set_shader_parameter("palette", _warm_palette() if composite else Colormap.texture(meta["colormap"]))
+	_euv_layer = meta.get("kind") == "euv"
+	_apply_depth()
 	var age_tex: Texture2D = snapshot.age_texture(layer) if show_age else null
 	m.set_shader_parameter("show_age", age_tex != null)
 	m.set_shader_parameter("age_tex", age_tex)
@@ -398,6 +422,7 @@ func _apply_style() -> void:
 	m.set_shader_parameter("boil_speed", 0.08 if animate else 0.0)
 	_chromo_mat.set_shader_parameter("animate", animate)
 	chromosphere.visible = explore
+	_apply_depth()
 	m.set_shader_parameter("hdr_gain", 1.3)
 	m.set_shader_parameter("rim_strength", 1.4 if explore else 0.0)
 	corona.visible = explore and show_corona
@@ -414,6 +439,28 @@ func _apply_style() -> void:
 		mat.set_shader_parameter("intensity", 0.6 if explore else 1.0)
 		mat.set_shader_parameter("pulse_strength", 1.2 if (explore and animate) else 0.0)
 	_seed_mat.set_shader_parameter("intensity", 1.6 if explore else 1.2)
+
+
+func _set_blend(e: float) -> void:
+	_surface_mat.set_shader_parameter("blend", e)
+	_cloud_mat.set_shader_parameter("blend", e)
+
+
+## Depth (parallax), clouds and their shadows: Explore style, ultraviolet layers only.
+func _apply_depth() -> void:
+	var on := style == Style.EXPLORE and _euv_layer
+	var powerful := quality == Quality.POWERFUL
+	clouds.visible = on and show_clouds
+	_surface_mat.set_shader_parameter("depth_steps", 20 if (on and powerful) else 0)
+	_surface_mat.set_shader_parameter("cloud_shadow", 0.45 if (on and show_clouds) else 0.0)
+	_surface_mat.set_shader_parameter("cloud_height", CLOUD_HEIGHT)
+	_cloud_mat.set_shader_parameter("drift", 0.02 if animate else 0.0)
+
+
+func set_clouds(on: bool) -> void:
+	show_clouds = on
+	_apply_depth()
+	settings_changed.emit()
 
 
 func set_animate(on: bool) -> void:
@@ -585,7 +632,7 @@ func _process(delta: float) -> void:
 		_blend = minf(_blend + step, 1.0)
 		var e := smoothstep(0.0, 1.0, _blend)
 		orientation_node.basis = Basis(_orient_from.slerp(_orient_to, e))
-		_surface_mat.set_shader_parameter("blend", e)
+		_set_blend(e)
 		if _blend >= 1.0:
 			_prev_snapshot = null
 	if _line_fade < 1.0:

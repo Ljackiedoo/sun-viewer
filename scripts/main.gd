@@ -61,6 +61,11 @@ var prepare_total := 0
 var play_time := 0.0                    ## unix seconds of the frame on screen
 
 var _prepare_ids := {}                  # id -> true while waiting for it
+var _range_chosen := false              # the user picked From / To
+
+## Gaps longer than this are not "played" (that would interpolate the Sun's
+## rotation over weeks); playback jumps across them with a short transition.
+const MAX_PLAY_GAP_DAYS := 4.0
 var _args := {}
 var _screenshot_frames := -1
 var _stats_clock := 0.0
@@ -120,6 +125,8 @@ func select_snapshot(index: int) -> void:
 	if playing:
 		set_playing(false)
 	current_index = clampi(index, 0, library.snapshots.size() - 1)
+	if not _range_chosen:
+		_auto_range()
 	current_changed.emit(current_index)
 	library.request(current_index)
 
@@ -134,9 +141,23 @@ func current_snapshot() -> Snapshot:
 
 # ------------------------------------------------------------------ continuous playback
 
-## Most snapshots kept prepared at once (each ~25 MB RAM and ~25 MB GPU memory).
+## Most snapshots kept prepared at once: a memory budget (about 2 GB on a
+## desktop, 0.5 GB on a standalone headset) divided by what one snapshot needs
+## (~35 MB at 2048 px, ~95 MB at 4096 px).
 func max_range_size() -> int:
-	return 60 if sun.quality == SunSystem.Quality.POWERFUL else 15
+	var budget := 2000.0 if sun.quality == SunSystem.Quality.POWERFUL else 500.0
+	var per := 35.0
+	if not library.snapshots.is_empty():
+		per = library.snapshots[clampi(range_lo, 0, library.snapshots.size() - 1)].memory_estimate_mb()
+	return maxi(2, int(budget / per))
+
+
+## Memory the current range needs when prepared (MB).
+func range_memory_mb() -> float:
+	var total := 0.0
+	for i in range_indices():
+		total += library.snapshots[i].memory_estimate_mb()
+	return total
 
 
 func range_indices() -> Array[int]:
@@ -152,6 +173,7 @@ func range_indices() -> Array[int]:
 
 
 func set_range(lo: int, hi: int) -> void:
+	_range_chosen = true
 	var n := library.snapshots.size()
 	range_lo = clampi(lo, 0, maxi(n - 1, 0))
 	range_hi = clampi(hi, range_lo, maxi(n - 1, 0))
@@ -224,8 +246,31 @@ func _on_meshes_invalidated() -> void:
 		playing = was_playing
 
 
+## Default range: the run of snapshots around the current one with no gap
+## longer than MAX_PLAY_GAP_DAYS (one series, e.g. "3 to 10 Sept 2017").
+func _auto_range() -> void:
+	var snaps := library.snapshots
+	if snaps.is_empty():
+		return
+	var i := clampi(current_index, 0, snaps.size() - 1)
+	var gap := MAX_PLAY_GAP_DAYS * 86400.0
+	var lo := i
+	var hi := i
+	while lo > 0 and snaps[lo].unix_time - snaps[lo - 1].unix_time <= gap:
+		lo -= 1
+	while hi < snaps.size() - 1 and snaps[hi + 1].unix_time - snaps[hi].unix_time <= gap:
+		hi += 1
+	if lo == range_lo and hi == range_hi:
+		return
+	range_lo = lo
+	range_hi = hi
+	_unprepare()
+
+
 func set_playing(on: bool) -> void:
-	if on and library.snapshots.size() < 2:
+	if on and not _range_chosen:
+		_auto_range()
+	if on and range_indices().size() < 2:
 		on = false
 	playing = on
 	if on:
@@ -282,6 +327,14 @@ func _advance_playback(delta: float) -> void:
 		k += 1
 	var a := library.snapshots[idx[k]]
 	var b := library.snapshots[idx[k + 1]]
+	if b.unix_time - a.unix_time > MAX_PLAY_GAP_DAYS * 86400.0:
+		# A long gap: jump to the next snapshot with a short transition.
+		play_time = b.unix_time
+		_loop_hold = sun.transition_time
+		sun.show_snapshot(b)
+		current_index = idx[k + 1]
+		current_changed.emit(current_index)
+		return
 	var f := (play_time - a.unix_time) / maxf(b.unix_time - a.unix_time, 1.0)
 	sun.show_blend(a, b, f)
 	var nearest := idx[k] if f < 0.5 else idx[k + 1]

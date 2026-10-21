@@ -103,6 +103,10 @@ def main():
         h, w = e.shape
         brr = br[(np.arange(h) * br.shape[0]) // h][:, (np.arange(w) * br.shape[1]) // w]
         m = np.isfinite(e) & (age < 0.5) & (e > 0)
+        if m.sum() < 1000:
+            print(f"[3] {key}: no near-side data (age < 0.5 d), not checked")
+            ok = False
+            continue
         # Cross-correlate log(I) with |Br| for longitude shifts of the EUV map;
         # a correctly registered map peaks at (or within one step of) zero shift.
         shifts = np.arange(-30, 31, 2)

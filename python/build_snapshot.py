@@ -21,9 +21,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # One output stream only: Godot reads stdout, and an unread stderr pipe could
 # fill up and block the process.
 sys.stderr = sys.stdout
+# Godot reads the pipe as UTF-8; Windows would otherwise write cp1252 ("±" -> "�").
+sys.stdout.reconfigure(encoding="utf-8")
 
 from sunpipe import progress as P                                   # noqa: E402
-from sunpipe.config import PipelineConfig                           # noqa: E402
+from sunpipe.config import PIPELINE_REVISION, PipelineConfig        # noqa: E402
 from sunpipe.export import snapshot_id                              # noqa: E402
 
 
@@ -92,10 +94,26 @@ def build_one(t: datetime, out_root: Path, cfg: PipelineConfig, stage: P.Stage) 
                 "fill_future": cfg.euv.fill_future,
                 "stereo_a": cfg.euv.stereo_a,
                 "solar_orbiter": cfg.euv.solar_orbiter,
-                "holes_filled": cfg.euv.fill_holes},
+                "holes_filled": cfg.euv.fill_holes,
+                "hires": cfg.euv.hires,
+                "pipeline_revision": PIPELINE_REVISION,
+                "texture_size": [cfg.euv.width, cfg.euv.height]},
     }
     return export.write_snapshot(out_root, t, meta, composites, br_surface, br_source, lines, grid,
                                  open_map=open_map)
+
+
+def _exists(folder: Path, hires: bool) -> bool:
+    """A finished snapshot at the requested resolution is already there."""
+    import json
+    man = folder / "manifest.json"
+    if not man.exists():
+        return False
+    try:
+        euv = json.loads(man.read_text()).get("euv", {})
+        return bool(euv.get("hires", False)) == hires and euv.get("pipeline_revision") == PIPELINE_REVISION
+    except ValueError:
+        return False
 
 
 def main(argv=None) -> int:
@@ -112,6 +130,8 @@ def main(argv=None) -> int:
     ap.add_argument("--no-fill", action="store_true", help="leave unobserved regions empty (NaN)")
     ap.add_argument("--stereo", action="store_true", help="add STEREO-A/EUVI as a second observer")
     ap.add_argument("--no-solo", action="store_true", help="don't use Solar Orbiter EUI even where available")
+    ap.add_argument("--hires", action="store_true",
+                    help="4096 x 2048 textures with full-resolution AIA for the snapshot (larger download)")
     ap.add_argument("--rss", type=float, help="source surface radius (R_sun)")
     ap.add_argument("--quick", action="store_true", help="fewer seeds and fill images (for testing)")
     args = ap.parse_args(argv)
@@ -133,6 +153,9 @@ def main(argv=None) -> int:
         cfg.euv.stereo_a = True
     if args.no_solo:
         cfg.euv.solar_orbiter = False
+    if args.hires:
+        cfg.euv.hires = True
+        cfg.euv.width, cfg.euv.height = 4096, 2048
     if args.rss:
         cfg.pfss.source_surface_radius = args.rss
     if args.quick:
@@ -146,7 +169,7 @@ def main(argv=None) -> int:
     failures = 0
     for n, t in enumerate(times):
         stage = P.Stage(n / len(times), (n + 1) / len(times))
-        if args.skip_existing and (args.out / snapshot_id(t) / "manifest.json").exists():
+        if args.skip_existing and _exists(args.out / snapshot_id(t), cfg.euv.hires):
             P.log(f"{t:%Y-%m-%d %H:%M}: exists, skipping")
             P.done(args.out / snapshot_id(t))
             continue

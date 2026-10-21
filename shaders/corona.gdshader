@@ -60,8 +60,16 @@ void fragment() {
 	float inner = exp(-h / 0.09);
 	float outer = pow(b, -4.0);
 
-	// Structure from the PFSS model.
-	float open_v = abs(texture(open_tex, lonlat_uv(dir)).r);
+	// Structure from the PFSS model. The open-field map is coarse (1 deg), so
+	// average a few taps around the direction for soft edges.
+	vec3 ta = normalize(cross(dir, abs(dir.z) < 0.9 ? vec3(0, 0, 1) : vec3(1, 0, 0)));
+	vec3 tb = cross(dir, ta);
+	float open_v = 0.0;
+	for (int i = 0; i < 6; i++) {
+		float ang_i = float(i) * 1.0472;
+		vec3 d_i = normalize(dir + 0.06 * (cos(ang_i) * ta + sin(ang_i) * tb));
+		open_v += abs(texture(open_tex, lonlat_uv(d_i)).r) / 6.0;
+	}
 	float closedness = 1.0 - clamp(open_v, 0.0, 1.0);
 	float br = texture(br_ss_tex, lonlat_uv(dir)).r;
 	float belt = exp(-abs(br) / (0.18 * max(br_ss_max, 1e-6)));
@@ -73,7 +81,7 @@ void fragment() {
 	float ang = atan(dot(dir, v), dot(dir, u));
 	float rays = noise2(vec2(ang * 40.0, h * 1.2)) * 0.6 + noise2(vec2(ang * 110.0, h * 3.0)) * 0.4;
 
-	float near_structure = 0.35 + 0.65 * closedness;
+	float near_structure = 0.55 + 0.45 * closedness;
 	float far_structure = 0.3 + 0.7 * belt;
 	float s = mix(near_structure, far_structure, smoothstep(0.15, 1.0, h));
 	float light = (inner * 1.3 + outer * 0.35) * s * (1.0 - ray_strength + ray_strength * 2.0 * rays);

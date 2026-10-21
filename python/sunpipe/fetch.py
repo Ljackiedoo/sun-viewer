@@ -104,6 +104,78 @@ def _aia_is_good(path: Path) -> bool:
         return False
 
 
+def prefetch_aia_full(t: datetime, wavelengths, cache_dir: Path, window_minutes: int = 2) -> None:
+    """
+    Download the full-resolution images of several channels in one VSO query.
+    Call from the main thread: Fido runs its own asyncio loop and does not
+    work from worker threads. Failures are silent (fetch_aia_full reports them).
+    """
+    import astropy.units as u
+    import warnings
+    from sunpy.net import Fido
+    from sunpy.net import attrs as a
+    todo = [wl for wl in wavelengths
+            if not sorted((cache_dir / "aia_full" / f"{wl:04d}").glob(f"*{wl}A_{t:%Y_%m_%dT%H_%M}*.fits"))]
+    if not todo:
+        return
+    window = timedelta(minutes=window_minutes)
+    wl_attr = a.Wavelength(todo[0] * u.angstrom)
+    for wl in todo[1:]:
+        wl_attr |= a.Wavelength(wl * u.angstrom)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = Fido.search(a.Time(t - window, t + window), a.Instrument.aia, wl_attr)
+        tmp = cache_dir / "aia_full" / "incoming"
+        tmp.mkdir(parents=True, exist_ok=True)
+        for block, wl in zip(res, todo):
+            if len(block) == 0:
+                continue
+            files = Fido.fetch(block[:1], path=str(tmp / "{file}"), progress=False)
+            for f in files:
+                p = Path(f)
+                folder = cache_dir / "aia_full" / f"{wl:04d}"
+                folder.mkdir(parents=True, exist_ok=True)
+                p.replace(folder / f"aia_{wl}A_{t:%Y_%m_%dT%H_%M}_{p.name}")
+
+
+def fetch_aia_full(t: datetime, wavelength: int, cache_dir: Path, window_minutes: int = 2) -> Path:
+    """
+    Nearest full-resolution (4096^2, level 1) AIA image via the Virtual Solar
+    Observatory (sunpy Fido, no registration). ~12 MB per file, so it is only
+    used for the snapshot image in high-resolution builds.
+    """
+    import astropy.units as u
+    import warnings
+    from sunpy.net import Fido
+    from sunpy.net import attrs as a
+    folder = cache_dir / "aia_full" / f"{wavelength:04d}"
+    stem = f"{t:%Y_%m_%dT%H_%M}"
+    hit = sorted(folder.glob(f"*{wavelength}A_{stem}*.fits"))
+    if hit:
+        return hit[0]
+    import threading
+    if threading.current_thread() is not threading.main_thread():
+        raise DataNotFound(f"No full-resolution AIA {wavelength} image near {t:%Y-%m-%d %H:%M} (download failed)")
+    window = timedelta(minutes=window_minutes)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = Fido.search(a.Time(t - window, t + window), a.Instrument.aia,
+                          a.Wavelength(wavelength * u.angstrom))
+    if len(res) == 0 or len(res[0]) == 0:
+        raise DataNotFound(f"No full-resolution AIA {wavelength} image near {t:%Y-%m-%d %H:%M}")
+    folder.mkdir(parents=True, exist_ok=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        files = Fido.fetch(res[0][:1], path=str(folder / "{file}"), progress=False)
+    if not files:
+        raise DataNotFound(f"Download of full-resolution AIA {wavelength} near {t:%Y-%m-%d %H:%M} failed")
+    # Name it after the requested time so the cache lookup above finds it.
+    p = Path(files[0])
+    named = folder / f"aia_{wavelength}A_{stem}_{p.name}"
+    p.replace(named)
+    return named
+
+
 def fetch_aia(t: datetime, wavelength: int, cache_dir: Path, window_minutes: int = 60) -> Path:
     """
     Nearest good-quality AIA synoptic image to ``t``.

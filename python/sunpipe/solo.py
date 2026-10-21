@@ -51,6 +51,11 @@ def fetch_eui(t: datetime, wavelength: int, cache_dir: Path, window_minutes: int
     hit = _cached(folder, t, window)
     if hit is not None:
         return hit
+    # Archive queries take seconds; remember searches that found nothing.
+    none_file = cache_dir / "eui" / "no_data.txt"
+    key = f"{channel} {t:%Y-%m-%dT%H:%M} {window_minutes}"
+    if none_file.exists() and key in none_file.read_text().splitlines():
+        raise DataNotFound(f"No EUI/FSI {channel} image within ±{window_minutes} min of {t:%Y-%m-%d %H:%M} (cached)")
 
     import sunpy_soar  # noqa: F401  registers the SOAR client with Fido
     from sunpy.net import Fido
@@ -60,6 +65,9 @@ def fetch_eui(t: datetime, wavelength: int, cache_dir: Path, window_minutes: int
         res = Fido.search(a.Time(t - window, t + window), a.Instrument("EUI"), a.Level(2),
                           a.soar.Product(f"eui-fsi{channel}-image"))
     if len(res) == 0 or len(res[0]) == 0:
+        none_file.parent.mkdir(parents=True, exist_ok=True)
+        with open(none_file, "a") as fh:
+            fh.write(key + "\n")
         raise DataNotFound(f"No EUI/FSI {channel} image within ±{window_minutes} min of {t:%Y-%m-%d %H:%M}")
     table = res[0]
     from astropy.time import Time

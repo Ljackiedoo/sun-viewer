@@ -40,10 +40,11 @@ import astropy.units as u
 import numpy as np
 import sunpy.map
 from astropy.coordinates import SkyCoord
-from scipy.ndimage import map_coordinates
+from concurrent.futures import ThreadPoolExecutor
+from scipy.ndimage import gaussian_filter, map_coordinates
 from sunpy.coordinates import Heliocentric, HeliographicCarrington, propagate_with_solar_surface
 
-from .fetch import DataNotFound, fetch_aia
+from .fetch import DataNotFound, fetch_aia, fetch_aia_full, prefetch_aia_full
 from .grids import car_pixel_centres
 from .progress import warn
 from .solo import FIRST_DATA as SOLO_FIRST_DATA
@@ -82,6 +83,23 @@ FUTURE_LATENCY_DAYS = 1.0
 # (60 deg radius) may not overlap; match their gains on mu >= this instead.
 # The centre-to-limb correction keeps that unbiased.
 CROSS_MATCH_MIN_MU = 0.3
+# Geometry (sky position, mu) is smooth, so it is computed on a grid this many
+# times coarser in each direction and interpolated (16x fewer coordinate
+# transforms; interpolation error ~0.02 arcsec against 2.4 arcsec pixels).
+GEOMETRY_STEP = 4
+# Two-band blending (Burt & Adelson 1983, as in panorama stitching), in log
+# brightness: the coarse band (Gaussian sigma below, in pixels of a 1024-wide
+# map) is averaged with the blend weights, so there are no seams; the fine band
+# uses weights**DETAIL_SHARPNESS, i.e. it comes almost only from the single best
+# view of each pixel. Quiet-Sun detail changes within hours, so averaging two
+# views taken days apart blurs it: with plain averaging the far side kept only
+# ~40-50 % of the near side's fine-detail contrast and looked flat; with this,
+# 79 % (171 A) and 105 % (304 A) on quiet Sun, 2017-09-06.
+BLEND_LOWPASS_SIGMA = 6.0
+DETAIL_SHARPNESS = 30.0
+# Downloads run in parallel; so does the per-image preparation.
+FETCH_WORKERS = 8
+PREPARE_WORKERS = 4
 
 
 def fill_times(t: datetime, cadence_days: float, span_days: float) -> list[datetime]:
@@ -156,7 +174,12 @@ class _Sampler:
 
    def __init__(self, ref_map, target_time, width, height, diffrot, radius=1.0):
       lon, lat = car_pixel_centres(width, height)
-      LON, LAT = np.meshgrid(lon, lat)                                # both (H, W)
+      # Coarse grid: every GEOMETRY_STEP-th row/column, plus the last row and a
+      # wrap-around column so interpolation covers the whole map.
+      rows = np.unique(np.r_[0:height:GEOMETRY_STEP, height - 1])
+      cols = np.r_[0:width:GEOMETRY_STEP]
+      lon_c = np.append(lon[cols], lon[cols[0]] + 360.0)
+      LON, LAT = np.meshgrid(lon_c, lat[rows])
       frame = HeliographicCarrington(obstime=target_time, observer="earth")
       surf = SkyCoord(LON * u.deg, LAT * u.deg, radius * u.R_sun, frame=frame)
       ctx = propagate_with_solar_surface() if diffrot else nullcontext()
@@ -165,8 +188,13 @@ class _Sampler:
          hcc = surf.transform_to(Heliocentric(observer=ref_map.observer_coordinate,
                                               obstime=ref_map.date))
          hpc = surf.transform_to(ref_map.coordinate_frame)
-      self.mu = (hcc.z / (radius * u.R_sun)).to_value(u.one)       # cos(angle to local vertical)
-      self.tx, self.ty = hpc.Tx, hpc.Ty
+      fr = np.interp(np.arange(height), rows, np.arange(len(rows)))
+      fc = np.interp(np.arange(width), np.append(cols, width), np.arange(len(cols) + 1))
+      R, C = np.meshgrid(fr, fc, indexing="ij")
+      up = lambda a: map_coordinates(np.asarray(a, dtype=float), [R, C], order=1, mode="nearest")
+      self.mu = up((hcc.z / (radius * u.R_sun)).to_value(u.one))   # cos(angle to local vertical)
+      self.tx = up(hpc.Tx.to_value(u.arcsec)) * u.arcsec
+      self.ty = up(hpc.Ty.to_value(u.arcsec)) * u.arcsec
       self.date = ref_map.date
       self.radius = radius
 
@@ -216,21 +244,64 @@ def _match_gain(ref, vals, mu, min_mu):
    return g if np.isfinite(g) and g > 0 else None
 
 
-def _add_image(a, inst, m, path, sampler, target, cfg):
-   """
-   Blend one image `m` of instrument `inst` ("AIA" or "EUVI-A") into the
-   accumulator `a` of its wavelength. Returns False if it was not used.
-   """
-   vals = sampler.sample(m)
-   ok = (sampler.mu >= cfg.mu_min) & np.isfinite(vals)
-   if not ok.any():
-      return False
+def _masked_lowpass(L, valid, sigma):
+   """Gaussian low-pass of L that ignores invalid pixels (normalised convolution)."""
+   num = gaussian_filter(np.where(valid, L, 0.0), sigma, mode=("nearest", "wrap"))
+   den = gaussian_filter(valid.astype(float), sigma, mode=("nearest", "wrap"))
+   with np.errstate(invalid="ignore", divide="ignore"):
+      return np.where(den > 1e-6, num / np.maximum(den, 1e-12), 0.0)
 
-   # Each instrument has its own centre-to-limb profile (different passbands).
-   if inst not in a["clv"]:
-      a["clv"][inst] = _clv_profile(vals, sampler.mu, ok, cfg.mu_min)
-   vals = vals / np.interp(sampler.mu, *a["clv"][inst])               # -> face-on units
-   age_days = float((target - m.date.to_datetime(timezone.utc)).total_seconds() / 86400)
+
+def _prepare_job(job, paths, target, W, H, cfg, profiles=None):
+   """
+   The expensive, independent part of using one observation time: load each
+   wavelength, sample it onto the Carrington grid, divide out its own
+   centre-to-limb profile and split log brightness into a coarse band. Runs in
+   a worker thread (numpy/scipy release the GIL). Returns one dict per usable image.
+
+   `profiles` maps (instrument, wavelength) to the centre-to-limb profile to
+   divide out; each instrument uses the profile of its first image, so all its
+   images are normalised the same way. Missing ones are measured here and
+   returned in the image dict ("clv").
+   """
+   inst, tk, _fetch, load = job
+   samplers = {}                                 # radius -> _Sampler
+   out = []
+   for wl, path in paths:
+      m = load(path)
+      radius = EMISSION_RADIUS.get(wl, 1.0)
+      sampler = samplers.get(radius)
+      if sampler is None or abs((m.date - sampler.date).to_value(u.min)) > SAME_GEOMETRY_MINUTES:
+         sampler = samplers[radius] = _Sampler(m, target, W, H, cfg.differential_rotation, radius)
+      vals = sampler.sample(m)
+      mu = sampler.mu
+      ok = (mu >= cfg.mu_min) & np.isfinite(vals)
+      if not ok.any():
+         continue
+      prof = (profiles or {}).get((inst, wl))
+      if prof is None:
+         prof = _clv_profile(vals, mu, ok, cfg.mu_min)
+      vals = vals / np.interp(mu, *prof)                              # -> face-on units
+      good = ok & (vals > 0)
+      L = np.log(np.where(good, vals, 1.0))
+      low = _masked_lowpass(L, good, BLEND_LOWPASS_SIGMA * W / 1024.0)
+      age_days = float((target - m.date.to_datetime(timezone.utc)).total_seconds() / 86400)
+      out.append({"wl": wl, "inst": inst, "path": path, "time": m.date.isot, "age_days": age_days,
+                  "clv": prof,
+                  "vals": vals.astype(np.float32), "mu": mu.astype(np.float32), "ok": ok,
+                  "good": good, "L": L.astype(np.float32), "low": low.astype(np.float32)})
+   return out
+
+
+def _add_image(a, img, cfg):
+   """
+   Blend one prepared image into the accumulator `a` of its wavelength, in
+   visiting order: its gain is matched to the previous image on the same side
+   of the snapshot in time (or, for another observer, to the AIA snapshot).
+   Returns False if it was not used.
+   """
+   inst, vals, mu, ok, path = img["inst"], img["vals"], img["mu"], img["ok"], img["path"]
+   age_days = img["age_days"]
    side = 1 if age_days >= 0 else -1
 
    if inst != "AIA":
@@ -238,13 +309,13 @@ def _add_image(a, inst, m, path, sampler, target, cfg):
       # directly (no evolution in between), or drop it: without overlap its
       # gain is unknown, and EUVI DN/s differ from AIA DN/s by a large factor.
       ref = a["snapshot"]
-      gain = None if ref is None else _match_gain(ref, vals, sampler.mu, CROSS_MATCH_MIN_MU)
+      gain = None if ref is None else _match_gain(ref, vals, mu, CROSS_MATCH_MIN_MU)
       if gain is None and inst == "EUI-FSI" and ref is not None:
          # Solar Orbiter is often far from the Sun-Earth line, so its view may
          # not overlap the AIA snapshot at all. Both are in face-on units (CLV
          # divided out), so the median brightness of what each sees well is a
          # usable, if rougher, calibration.
-         mine = vals[(sampler.mu >= CROSS_MATCH_MIN_MU) & (vals > 0)]
+         mine = vals[(mu >= CROSS_MATCH_MIN_MU) & (vals > 0)]
          theirs = ref[0][(ref[1] >= CROSS_MATCH_MIN_MU) & (ref[0] > 0)]
          if mine.size > GAIN_MIN_OVERLAP and theirs.size > GAIN_MIN_OVERLAP:
             gain = float(np.median(theirs) / np.median(mine))
@@ -254,23 +325,28 @@ def _add_image(a, inst, m, path, sampler, target, cfg):
          return False
    else:
       ref = a["prev"].get(side)
-      gain = 1.0 if ref is None else _match_gain(ref, vals, sampler.mu, GAIN_MATCH_MIN_MU) or 1.0
+      gain = 1.0 if ref is None else _match_gain(ref, vals, mu, GAIN_MATCH_MIN_MU) or 1.0
    scaled = np.where(ok, gain * vals, np.nan)
    if inst == "AIA" and ref is None:          # the snapshot: reference for both sides
-      a["snapshot"] = (scaled, sampler.mu)
+      a["snapshot"] = (scaled, mu)
       a["prev"] = {1: a["snapshot"], -1: a["snapshot"]}
-      x = np.clip((sampler.mu - cfg.mu_min) / (SNAPSHOT_OPAQUE_MU - cfg.mu_min), 0, 1)
+      x = np.clip((mu - cfg.mu_min) / (SNAPSHOT_OPAQUE_MU - cfg.mu_min), 0, 1)
       alpha = np.where(ok, x * x * (3 - 2 * x), 0.0)                  # smoothstep
       a["top"] = (np.where(ok, vals, 0.0), alpha, abs(age_days))
    elif inst == "AIA":
-      a["prev"][side] = (scaled, sampler.mu)
+      a["prev"][side] = (scaled, mu)
 
-   w = np.where(ok, np.clip(sampler.mu, 0, None) ** BLEND_MU_POWER, 0.0)
+   good = img["good"]
+   log_gain = np.log(gain)
+   w = np.where(good, np.clip(mu, 0, None).astype(float) ** BLEND_MU_POWER, 0.0)
    w *= np.exp(-abs(age_days) / BLEND_AGE_SCALE_DAYS)
-   a["num"] += w * np.where(ok, scaled, 0.0)
+   wd = w ** DETAIL_SHARPNESS
+   a["lo"] += w * np.where(good, img["low"] + log_gain, 0.0)
    a["den"] += w
+   a["hi"] += wd * np.where(good, img["L"] - img["low"], 0.0)
+   a["hden"] += wd
    a["age"] += w * abs(age_days)
-   a["sources"].append({"instrument": inst, "file": path.name, "time": m.date.isot,
+   a["sources"].append({"instrument": inst, "file": path.name, "time": img["time"],
                         "age_days": round(age_days, 3),
                         "coverage": round(float(ok.mean()), 4),
                         "gain": round(gain, 4)})
@@ -303,11 +379,11 @@ def build_composite(t: datetime, cfg, cache_dir, report=None) -> dict:
    target = t.replace(tzinfo=timezone.utc)
    # Running weighted sums per wavelength: sum(w * gain * vals), sum(w), sum(w * age)
    # "top": the AIA snapshot layer (vals, opacity, age).
-   # "clv": {instrument: (mu_nodes, I(mu) / I(1))} from its first image.
    # "snapshot", "prev": (gain * vals, mu) of the AIA snapshot, and of the last
    # AIA image visited on each side of it (+1 before, -1 after), the
    # references for the next images' gains.
-   acc = {wl: {"num": np.zeros((H, W)), "den": np.zeros((H, W)), "age": np.zeros((H, W)),
+   acc = {wl: {"lo": np.zeros((H, W)), "den": np.zeros((H, W)), "hi": np.zeros((H, W)),
+               "hden": np.zeros((H, W)), "age": np.zeros((H, W)),
                "top": None, "clv": {}, "snapshot": None, "prev": {}, "sources": []}
           for wl in cfg.wavelengths}
 
@@ -315,6 +391,23 @@ def build_composite(t: datetime, cfg, cache_dir, report=None) -> dict:
    # AIA snapshot, so it is matched to it before anything else is added.
    jobs = [("AIA", tk, lambda tk, wl: fetch_aia(tk, wl, cache_dir, cfg.search_window_minutes),
             load_aia) for tk in times]
+   if cfg.hires:
+      # Full-resolution AIA (4096^2, VSO) for the snapshot itself; the far side
+      # keeps the 1024^2 synoptic images. Fetched here, on the main thread
+      # (Fido cannot run in worker threads); falls back to the synoptic image.
+      if report:
+         report(0.0, "downloading full-resolution AIA images")
+      try:
+         prefetch_aia_full(t, cfg.wavelengths, cache_dir)
+      except Exception as exc:                      # network trouble: fall back below
+         warn(f"full-resolution AIA download failed: {exc}")
+      def snapshot_image(tk, wl):
+         try:
+            return fetch_aia_full(tk, wl, cache_dir)
+         except DataNotFound as exc:
+            warn(f"{exc}; using the synoptic image instead")
+            return fetch_aia(tk, wl, cache_dir, cfg.search_window_minutes)
+      jobs[0] = ("AIA", t, snapshot_image, load_aia)
    if cfg.stereo_a:
       jobs.insert(1, ("EUVI-A", t,
                       lambda tk, wl: fetch_euvi(tk, wl, cache_dir, cfg.stereo_window_minutes),
@@ -324,34 +417,65 @@ def build_composite(t: datetime, cfg, cache_dir, report=None) -> dict:
                       lambda tk, wl: fetch_eui(tk, wl, cache_dir, cfg.solo_window_minutes),
                       load_eui))
 
-   for n, (inst, tk, fetch, load) in enumerate(jobs):
-      if report:
-         report(n / len(jobs), f"EUV {inst} {tk:%Y-%m-%d %H:%M} ({n + 1}/{len(jobs)})")
-      samplers = {}                                 # radius -> _Sampler
-      for wl in cfg.wavelengths:
-         try:
-            path = fetch(tk, wl)
-         except DataNotFound as exc:
-            warn(str(exc))
-            continue
-         m = load(path)
-         radius = EMISSION_RADIUS.get(wl, 1.0)
-         sampler = samplers.get(radius)
-         if sampler is None or abs((m.date - sampler.date).to_value(u.min)) > SAME_GEOMETRY_MINUTES:
-            sampler = samplers[radius] = _Sampler(m, target, W, H, cfg.differential_rotation, radius)
-         _add_image(acc[wl], inst, m, path, sampler, target, cfg)
+   # Download everything first, in parallel (each file is fetched independently).
+   if report:
+      report(0.0, f"downloading {len(jobs) * len(cfg.wavelengths)} images")
+   def get(job, wl):
+      try:
+         return job[2](job[1], wl)
+      except DataNotFound as exc:
+         return exc
+   with ThreadPoolExecutor(FETCH_WORKERS) as pool:
+      futures = {(n, wl): pool.submit(get, job, wl) for n, job in enumerate(jobs) for wl in cfg.wavelengths}
+   fetched = {k: f.result() for k, f in futures.items()}
+
+   def paths_of(k):
+      return [(wl, fetched[(k, wl)]) for wl in cfg.wavelengths
+              if not isinstance(fetched[(k, wl)], DataNotFound)]
+
+   # The first image of each instrument fixes its centre-to-limb profiles.
+   first = {}
+   for k, job in enumerate(jobs):
+      first.setdefault(job[0], k)
+   prepared = {}
+   profiles = {}
+   for inst, k in first.items():
+      prepared[k] = _prepare_job(jobs[k], paths_of(k), target, W, H, cfg)
+      for img in prepared[k]:
+         profiles[(inst, img["wl"])] = img["clv"]
+
+   # The rest in parallel (a few observation times ahead, to bound memory),
+   # blended strictly in visiting order (gains chain in time).
+   lookahead = PREPARE_WORKERS + 1
+   with ThreadPoolExecutor(PREPARE_WORKERS) as pool:
+      for n, job in enumerate(jobs):
+         for k in range(n, min(n + lookahead, len(jobs))):
+            if k not in prepared:
+               prepared[k] = pool.submit(_prepare_job, jobs[k], paths_of(k), target, W, H, cfg, profiles)
+         if report:
+            report(0.2 + 0.8 * n / len(jobs), f"EUV {job[0]} {job[1]:%Y-%m-%d %H:%M} ({n + 1}/{len(jobs)})")
+         for wl in cfg.wavelengths:
+            if isinstance(fetched[(n, wl)], DataNotFound):
+               warn(str(fetched[(n, wl)]))
+         items = prepared.pop(n)
+         for img in (items if isinstance(items, list) else items.result()):
+            _add_image(acc[img["wl"]], img, cfg)
 
    result = {}
    for wl, a in acc.items():
       seen = a["den"] > 0
       data = np.full((H, W), np.nan, np.float32)
       age = np.full((H, W), np.nan, np.float32)
-      data[seen] = a["num"][seen] / a["den"][seen]
+      logd = np.zeros((H, W))
+      logd[seen] = a["lo"][seen] / a["den"][seen] + a["hi"][seen] / np.maximum(a["hden"][seen], 1e-300)
       age[seen] = a["age"][seen] / a["den"][seen]
       if a["top"] is not None:
          top_vals, alpha, top_age = a["top"]
-         data[seen] = (alpha * top_vals + (1 - alpha) * data)[seen]
+         top_log = np.log(np.where(top_vals > 0, top_vals, 1.0))
+         alpha = np.where(top_vals > 0, alpha, 0.0)
+         logd[seen] = (alpha * top_log + (1 - alpha) * logd)[seen]
          age[seen] = (alpha * top_age + (1 - alpha) * age)[seen]
+      data[seen] = np.exp(logd[seen])
       result[wl] = {"data": data, "age": age, "sources": a["sources"]}
    if report:
       report(1.0, "EUV composites done")

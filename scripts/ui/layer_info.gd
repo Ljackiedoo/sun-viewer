@@ -65,6 +65,8 @@ const FEATURES := {
 	"open": ["Open field", "Field lines that reach out into space. The solar wind flows along them."],
 	"current_sheet": ["Current sheet",
 		"Where the Sun's magnetic field changes direction. In reality it reaches far beyond Earth's orbit."],
+	"clouds": ["Bright clouds",
+		"The hottest, brightest gas drawn as a layer floating just above the surface, casting shadows on it."],
 	"corona": ["Glow around the Sun",
 		"The faint outer corona, shaped by the magnetic field. From Earth it is only visible during a total eclipse."],
 	"animate": ["Motion",

@@ -113,6 +113,14 @@ func create_textures(layers: Array = []) -> void:
 		texture(layer)
 
 
+## Rough memory this snapshot needs while prepared for playback (MB): its
+## surface images in RAM, two of them on the GPU, plus lines, grid and meshes.
+func memory_estimate_mb() -> float:
+	var size: Array = manifest.get("euv", {}).get("texture_size", [2048, 1024])
+	var layer_mb := float(size[0]) * float(size[1]) * 2.0 / 1.0e6
+	return 3.0 * layer_mb + 2.0 * layer_mb + 15.0
+
+
 func has_layer(layer: String) -> bool:
 	return images.has(layer)
 

@@ -36,7 +36,7 @@ static func script_path() -> String:
 
 ## Build `count` snapshots starting at `start` (UTC, "YYYY-MM-DDTHH:MM"),
 ## spaced by `step_hours`. Output goes to user://snapshots.
-func build(start: String, count: int, step_hours: float, quick := false) -> Error:
+func build(start: String, count: int, step_hours: float, quick := false, hires := false) -> Error:
 	if is_running():
 		return ERR_BUSY
 	var args := PackedStringArray(["-u", script_path(),
@@ -44,6 +44,8 @@ func build(start: String, count: int, step_hours: float, quick := false) -> Erro
 		"--out", SnapshotLibrary.user_snapshot_dir(), "--skip-existing"])
 	if quick:
 		args.append("--quick")
+	if hires:
+		args.append("--hires")
 	if not FileAccess.file_exists(python_path()):
 		log_line.emit("Python not found at %s.\nSet Project Settings > %s." % [python_path(), SETTING_PYTHON])
 		finished.emit(false)

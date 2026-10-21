@@ -13,6 +13,9 @@ DEFAULT_CACHE_DIR = PIPELINE_DIR / "cache"
 
 # Bumped whenever the on-disk snapshot format changes; Godot checks it.
 FORMAT_VERSION = 1
+# Bumped when the pipeline's output changes visibly (not the format), so that
+# re-requesting a date rebuilds snapshots made by an older pipeline.
+PIPELINE_REVISION = 3
 
 
 @dataclass
@@ -23,6 +26,10 @@ class EUVConfig:
     # disc centre (finer needs full-resolution AIA and 4x the GPU memory).
     width: int = 2048
     height: int = 1024
+    # High resolution (--hires): 4096 x 2048 textures and the full-resolution
+    # AIA image (VSO) for the snapshot itself. ~36 MB more download per
+    # snapshot and 4x the GPU memory: desktop only.
+    hires: bool = False
     # Pixels whose cosine of heliocentric angle mu is below this are treated as
     # unusable. 0.1 (not 0.25) because the centre-to-limb correction and the
     # mu**3 blend weights keep grazing views from mattering where anything
