@@ -41,7 +41,10 @@ uniform float relief = 0.6;               // 0 = flat
 uniform float limb_brightening = 0.6;
 uniform vec3 rim_color : source_color = vec3(1.0, 0.55, 0.2);
 uniform float rim_strength = 1.4;
-uniform float shimmer = 0.0;              // animated surface noise amplitude
+uniform float shimmer = 0.0;              // plasma detail amplitude: 0 = off
+uniform float detail_scale = 70.0;        // plasma cells per radian (granulation-like scale)
+uniform float detail_relief = 0.8;        // how strongly the plasma detail bumps the surface
+uniform float boil_speed = 0.08;
 
 // --- overlays ----------------------------------------------------------------
 uniform bool show_age = false;
@@ -92,20 +95,38 @@ vec2 lonlat_uv(vec3 p) {
 	return vec2(fract(lon / TAU), clamp(0.5 - lat / PI, 0.0, 1.0));
 }
 
-float hash3(vec3 p) {
-	p = fract(p * 0.3183099 + 0.1);
-	p *= 17.0;
-	return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+// 3-D gradient (Perlin-style) noise, smooth enough to differentiate for normals.
+vec3 hash33(vec3 p) {
+	p = vec3(dot(p, vec3(127.1, 311.7, 74.7)), dot(p, vec3(269.5, 183.3, 246.1)), dot(p, vec3(113.5, 271.9, 124.6)));
+	return -1.0 + 2.0 * fract(sin(p) * 43758.5453123);
 }
 
-float noise3(vec3 x) {
+float gnoise(vec3 x) {
 	vec3 i = floor(x);
 	vec3 f = fract(x);
-	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(mix(hash3(i), hash3(i + vec3(1, 0, 0)), f.x),
-	               mix(hash3(i + vec3(0, 1, 0)), hash3(i + vec3(1, 1, 0)), f.x), f.y),
-	           mix(mix(hash3(i + vec3(0, 0, 1)), hash3(i + vec3(1, 0, 1)), f.x),
-	               mix(hash3(i + vec3(0, 1, 1)), hash3(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+	vec3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+	return mix(mix(mix(dot(hash33(i), f), dot(hash33(i + vec3(1, 0, 0)), f - vec3(1, 0, 0)), u.x),
+	               mix(dot(hash33(i + vec3(0, 1, 0)), f - vec3(0, 1, 0)), dot(hash33(i + vec3(1, 1, 0)), f - vec3(1, 1, 0)), u.x), u.y),
+	           mix(mix(dot(hash33(i + vec3(0, 0, 1)), f - vec3(0, 0, 1)), dot(hash33(i + vec3(1, 0, 1)), f - vec3(1, 0, 1)), u.x),
+	               mix(dot(hash33(i + vec3(0, 1, 1)), f - vec3(0, 1, 1)), dot(hash33(i + vec3(1, 1, 1)), f - vec3(1, 1, 1)), u.x), u.y), u.z);
+}
+
+// Boiling plasma cells: domain-warped turbulence, inverted so that bright
+// cells are separated by dark lanes (like granulation). Returns ~0..1.
+float plasma(vec3 p, float t) {
+	vec3 q = p * detail_scale;
+	vec3 w = vec3(gnoise(q * 0.45 + vec3(0.0, 0.0, t)),
+	              gnoise(q * 0.45 + vec3(5.2, 1.3, t)),
+	              gnoise(q * 0.45 + vec3(2.1, 7.7, t)));
+	q += w * 1.6;
+	float f = 0.0;
+	float amp = 0.55;
+	for (int o = 0; o < 3; o++) {
+		f += amp * abs(gnoise(q + vec3(0.0, 0.0, t * (1.0 + float(o)))));
+		q *= 2.07;
+		amp *= 0.5;
+	}
+	return clamp(1.0 - 1.7 * f, 0.0, 1.0);
 }
 
 void fragment() {
@@ -125,25 +146,34 @@ void fragment() {
 	} else if (!explore) {
 		col = texture(colormap, vec2(t, 0.5)).rgb;
 	} else {
-		// Relief: treat the level as a height field and shade it with a light
-		// fixed relative to the viewer, so structure reads as depth from anywhere.
-		vec2 duv = vec2(1.0 / 1024.0, 1.0 / 512.0);
+		// Relief from two height fields, shaded with a light fixed relative to the
+		// viewer so structure reads as depth from anywhere:
+		//   * the data itself (large scale: active regions, loops, coronal holes),
+		//   * animated plasma cells (small scale, purely decorative).
+		vec2 tex_size = vec2(textureSize(data_tex, 0));
+		vec2 duv = 1.0 / tex_size;
+		float k = relief * 6.0 * tex_size.x / 1024.0;
 		float tx = level(uv + vec2(duv.x, 0.0)) - level(uv - vec2(duv.x, 0.0));
 		float ty = level(uv - vec2(0.0, duv.y)) - level(uv + vec2(0.0, duv.y));
 		vec3 e_lon = vec3(-sin(lon), cos(lon), 0.0);
 		vec3 e_lat = vec3(-sin(lat) * cos(lon), -sin(lat) * sin(lon), cos(lat));
-		float k = relief * 6.0;
-		vec3 n_bump = normalize(p - k * (tx / max(cos(lat), 0.15) * e_lon + ty * e_lat));
+		vec3 grad = k * (tx / max(cos(lat), 0.15) * e_lon + ty * e_lat);
+		float cells = 0.5;
+		if (shimmer > 0.0) {
+			float tt = TIME * boil_speed;
+			float eps = 0.35 / detail_scale;
+			cells = plasma(p, tt);
+			float cx = plasma(normalize(p + e_lon * eps), tt);
+			float cy = plasma(normalize(p + e_lat * eps), tt);
+			grad += detail_relief * relief * ((cx - cells) * e_lon + (cy - cells) * e_lat) / (eps * detail_scale) * 0.6;
+		}
+		vec3 n_bump = normalize(p - grad);
 		vec3 n_v = normalize(to_view * n_bump);
 		vec3 light = normalize(vec3(-0.45, 0.55, 0.7));
-		float shade = mix(1.0, 0.45 + 0.85 * max(dot(n_v, light), 0.0), clamp(relief, 0.0, 1.0));
+		float shade = mix(1.0, 0.5 + 0.8 * max(dot(n_v, light), 0.0), clamp(relief, 0.0, 1.0));
 
-		float s = t;
-		if (shimmer > 0.0) {
-			float n = noise3(p * 55.0 + vec3(0.0, 0.0, TIME * 0.35)) * 0.6
-			        + noise3(p * 140.0 - vec3(TIME * 0.5)) * 0.4;
-			s = clamp(s + shimmer * (n - 0.5) * (0.4 + s), 0.0, 1.0);
-		}
+		// Plasma cells also modulate brightness, more on bright (active) areas.
+		float s = clamp(t + shimmer * 4.0 * (cells - 0.5) * (0.3 + 0.7 * t), 0.0, 1.0);
 		col = texture(colormap, vec2(s, 0.5)).rgb * shade;
 		col *= 1.0 + hdr_gain * pow(s, 5.0);                       // active regions bloom
 		col *= 1.0 + limb_brightening * pow(1.0 - mu, 2.0);         // EUV limb brightening

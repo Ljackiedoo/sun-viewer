@@ -10,9 +10,14 @@ signal snapshot_failed(snapshot: Snapshot, reason: String)
 
 ## Shipped snapshots (read-only) and downloaded ones (writable).
 const SEARCH_DIRS := ["res://data/snapshots", "user://snapshots"]
-const CACHE_SIZE := 4
-
 var snapshots: Array[Snapshot] = []
+## Snapshots kept in memory (least recently used are unloaded beyond this),
+## raised automatically to hold a pinned playback range.
+var cache_size := 4
+## Layers uploaded to the GPU as soon as a snapshot has loaded.
+var prewarm_layers: Array = []
+
+var _pinned := {}         # Snapshot -> true: never unloaded (playback range)
 
 var _tasks := {}          # Snapshot -> WorkerThreadPool task id
 var _cache: Array[Snapshot] = []   # most recently used last
@@ -88,6 +93,18 @@ func prefetch(index: int) -> void:
 		_tasks[s] = WorkerThreadPool.add_task(s.load_data, false, "prefetch " + s.id)
 
 
+## Keep exactly these snapshots in memory no matter what (a playback range).
+func pin(list: Array) -> void:
+	_pinned.clear()
+	for s in list:
+		_pinned[s] = true
+	cache_size = maxi(4, list.size() + 2)
+
+
+func is_pinned(s: Snapshot) -> bool:
+	return _pinned.has(s)
+
+
 func is_ready(index: int) -> bool:
 	return index >= 0 and index < snapshots.size() and snapshots[index].is_loaded
 
@@ -100,7 +117,7 @@ func _process(_delta: float) -> void:
 		WorkerThreadPool.wait_for_task_completion(task)
 		_tasks.erase(s)
 		if s.is_loaded:
-			s.create_textures()
+			s.create_textures(prewarm_layers)
 			_touch(s)
 			snapshot_loaded.emit(s)
 		else:
@@ -110,5 +127,13 @@ func _process(_delta: float) -> void:
 func _touch(s: Snapshot) -> void:
 	_cache.erase(s)
 	_cache.append(s)
-	while _cache.size() > CACHE_SIZE:
-		_cache.pop_front().unload()
+	while _cache.size() > cache_size:
+		var victim: Snapshot = null
+		for c in _cache:
+			if not _pinned.has(c):
+				victim = c
+				break
+		if victim == null:
+			break
+		_cache.erase(victim)
+		victim.unload()

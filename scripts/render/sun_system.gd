@@ -26,6 +26,8 @@ extends Node3D
 
 signal snapshot_shown(snapshot: Snapshot)
 signal settings_changed
+signal prebuilt(snapshot: Snapshot)       ## meshes of a snapshot are cached and ready
+signal meshes_invalidated                  ## line options changed: cached meshes are stale
 
 enum Style { EXPLORE, SCIENCE }
 enum Quality { POWERFUL, PERFORMANCE }
@@ -35,6 +37,8 @@ const SOURCE_SHADER := preload("res://shaders/source_surface.gdshader")
 const RIBBON_SHADER := preload("res://shaders/field_ribbon.gdshader")
 const CORONA_SHADER := preload("res://shaders/corona.gdshader")
 const SHEET_SHADER := preload("res://shaders/current_sheet.gdshader")
+const CHROMO_SHADER := preload("res://shaders/chromosphere.gdshader")
+const CHROMO_RADIUS := 1.025
 ## Pseudo-layer key of the Explore-style composite (304 + 171 A, warm palette).
 const COMPOSITE := "sun"
 const SEED_RADIUS := 1.01
@@ -71,8 +75,10 @@ var orientation_node: Node3D
 var carrington: Node3D
 var surface: MeshInstance3D
 var corona: MeshInstance3D
+var chromosphere: MeshInstance3D
 var source_surface: MeshInstance3D
 var current_sheet: MeshInstance3D
+var current_sheet_prev: MeshInstance3D
 var field_lines: MeshInstance3D
 var field_lines_prev: MeshInstance3D
 var seed_lines: MeshInstance3D
@@ -89,7 +95,14 @@ var _line_tasks: Array[int] = []
 var _surface_mat: ShaderMaterial
 var _source_mat: ShaderMaterial
 var _corona_mat: ShaderMaterial
+var _chromo_mat: ShaderMaterial
 var _sheet_mat: ShaderMaterial
+var _sheet_prev_mat: ShaderMaterial
+var _mesh_cache := {}                     # snapshot id -> {key, ribbons, sheet}
+var _prebuilding := {}                    # snapshot id -> options key being built
+var _playing_pair: Array = []             # [a, b] while show_blend() drives the view
+var _corona_source: Snapshot
+var _last_options_key := ""
 var _ribbon_mat: ShaderMaterial
 var _ribbon_prev_mat: ShaderMaterial
 var _seed_mat: ShaderMaterial
@@ -120,6 +133,10 @@ func _ready() -> void:
 	_surface_mat.set_shader_parameter("age_colormap", Colormap.texture("viridis"))
 	surface = _mesh_instance("Surface", _sphere(1.0, 192, 96), _surface_mat)
 
+	_chromo_mat = ShaderMaterial.new()
+	_chromo_mat.shader = CHROMO_SHADER
+	chromosphere = _mesh_instance("Chromosphere", _sphere(CHROMO_RADIUS, 192, 96), _chromo_mat)
+
 	_corona_mat = ShaderMaterial.new()
 	_corona_mat.shader = CORONA_SHADER
 	_corona_mat.render_priority = -1
@@ -134,7 +151,10 @@ func _ready() -> void:
 
 	_sheet_mat = ShaderMaterial.new()
 	_sheet_mat.shader = SHEET_SHADER
+	_sheet_prev_mat = ShaderMaterial.new()
+	_sheet_prev_mat.shader = SHEET_SHADER
 	current_sheet = _mesh_instance("CurrentSheet", null, _sheet_mat)
+	current_sheet_prev = _mesh_instance("CurrentSheetPrev", null, _sheet_prev_mat)
 
 	_ribbon_mat = _new_ribbon_material()
 	_ribbon_prev_mat = _new_ribbon_material()
@@ -172,28 +192,87 @@ func _ready() -> void:
 func show_snapshot(s: Snapshot) -> void:
 	if s == null or not s.is_loaded:
 		return
+	_playing_pair = []
 	var animate_change := snapshot != null and snapshot != s and transition_time > 0.0
 	_prev_snapshot = snapshot if animate_change else null
 	snapshot = s
-	var ev := s.earth_view()
-	# Bring Carrington longitude L0 to +Z (Earth), then tilt by B0 so the
-	# solar north pole leans towards Earth when B0 > 0, as seen from Earth.
-	var target := Basis(Vector3.RIGHT, deg_to_rad(ev.y)) * Basis(Vector3.UP, deg_to_rad(-90.0 - ev.x))
 	_orient_from = orientation_node.basis.get_rotation_quaternion()
-	_orient_to = target.get_rotation_quaternion()
+	_orient_to = orientation_for(s)
 	_blend = 0.0 if animate_change else 1.0
 	if not animate_change:
-		orientation_node.basis = target
+		orientation_node.basis = Basis(_orient_to)
 	source_surface.scale = Vector3.ONE * s.source_surface_radius()
-	if surface_layer != COMPOSITE and not s.textures.has(surface_layer):
+	if surface_layer != COMPOSITE and not s.has_layer(surface_layer):
 		surface_layer = COMPOSITE if style == Style.EXPLORE else "euv_171"
 	_apply_surface_layer()
 	_apply_source_surface()
-	_apply_corona()
+	_apply_corona(s)
 	rebuild_field_lines(animate_change)
 	_retrace_seeds()
 	info_label.text = s.label()
 	snapshot_shown.emit(s)
+
+
+## Orientation (as a rotation) that faces the sub-Earth point of `s` to +Z:
+## Carrington longitude L0 to +Z, then tilted by B0 so the solar north pole
+## leans towards Earth when B0 > 0.
+static func orientation_for(s: Snapshot) -> Quaternion:
+	var ev := s.earth_view()
+	var b := Basis(Vector3.RIGHT, deg_to_rad(ev.y)) * Basis(Vector3.UP, deg_to_rad(-90.0 - ev.x))
+	return b.get_rotation_quaternion()
+
+
+## One frame of continuous playback: the Sun between snapshots `a` and `b`
+## at fraction `f` (0 = a, 1 = b). Rotation is interpolated; textures, field
+## lines and the current sheet cross-fade. Both snapshots must be loaded and
+## their meshes should be prebuilt (prebuild()).
+func show_blend(a: Snapshot, b: Snapshot, f: float) -> void:
+	f = clampf(f, 0.0, 1.0)
+	if _playing_pair != [a, b]:
+		_playing_pair = [a, b]
+		_line_generation += 1          # drop pending one-off rebuilds
+		_blend = 1.0
+		_line_fade = 1.0
+		_prev_snapshot = a
+		snapshot = b
+		source_surface.scale = Vector3.ONE * b.source_surface_radius()
+		_apply_surface_layer(true, a)
+		_apply_source_surface()
+		var ca: Dictionary = _cached_meshes(a)
+		var cb: Dictionary = _cached_meshes(b)
+		field_lines_prev.mesh = ca.get("ribbons")
+		field_lines.mesh = cb.get("ribbons")
+		current_sheet_prev.mesh = ca.get("sheet")
+		current_sheet.mesh = cb.get("sheet")
+		_retrace_seeds()
+		info_label.text = b.label()
+		snapshot_shown.emit(b)
+	orientation_node.basis = Basis(orientation_for(a).slerp(orientation_for(b), f))
+	_surface_mat.set_shader_parameter("blend", f)
+	_ribbon_mat.set_shader_parameter("fade", f)
+	_ribbon_prev_mat.set_shader_parameter("fade", 1.0 - f)
+	_sheet_mat.set_shader_parameter("fade", f)
+	_sheet_prev_mat.set_shader_parameter("fade", 1.0 - f)
+	field_lines_prev.visible = field_lines.visible and field_lines_prev.mesh != null
+	current_sheet_prev.visible = show_current_sheet and current_sheet_prev.mesh != null
+	var near := a if f < 0.5 else b
+	if _corona_source != near:
+		_apply_corona(near)
+
+
+## Leave playback mode (the next show_snapshot() also does this).
+func stop_blend() -> void:
+	_playing_pair = []
+
+
+## Layers that must be on the GPU to show a snapshot in the current view.
+func display_layers() -> Array:
+	var out := ["open_field", "br_source_surface"]
+	if surface_layer == COMPOSITE:
+		out.append_array(["euv_304", "euv_171"])
+	else:
+		out.append(surface_layer)
+	return out
 
 
 ## Surface layer keys available now (the composite only in Explore style).
@@ -201,7 +280,7 @@ func surface_layers() -> Array[String]:
 	var out: Array[String] = []
 	if snapshot == null:
 		return out
-	if style == Style.EXPLORE and snapshot.textures.has("euv_304") and snapshot.textures.has("euv_171"):
+	if style == Style.EXPLORE and snapshot.has_layer("euv_304") and snapshot.has_layer("euv_171"):
 		out.append(COMPOSITE)
 	for key in snapshot.layer_names():
 		if snapshot.layer_meta(key).get("kind") in ["euv", "magnetogram"]:
@@ -211,11 +290,15 @@ func surface_layers() -> Array[String]:
 
 func set_surface_layer(key: String) -> void:
 	surface_layer = key
-	_apply_surface_layer(false)
+	if _playing_pair.is_empty():
+		_apply_surface_layer(false)
+	else:
+		_apply_surface_layer(true, _playing_pair[0])
 	settings_changed.emit()
 
 
-func _apply_surface_layer(keep_transition := true) -> void:
+## `keep_transition`: keep cross-fading from `from` (default: the previous snapshot).
+func _apply_surface_layer(keep_transition := true, from: Snapshot = null) -> void:
 	if snapshot == null:
 		return
 	var m := _surface_mat
@@ -223,51 +306,60 @@ func _apply_surface_layer(keep_transition := true) -> void:
 	var composite := layer == COMPOSITE
 	if composite:
 		layer = "euv_304"
-	if not snapshot.textures.has(layer):
+	if not snapshot.has_layer(layer):
 		return
 	var meta := snapshot.layer_meta(layer)
 	var r: Array = meta["display_range"]
-	m.set_shader_parameter("data_tex", snapshot.textures[layer])
+	m.set_shader_parameter("data_tex", snapshot.texture(layer))
 	m.set_shader_parameter("scale_mode", {"log": 0, "linear_symmetric": 1}.get(meta.get("scale"), 2))
 	m.set_shader_parameter("display_range", Vector2(r[0], r[1]))
 	m.set_shader_parameter("use_composite", composite)
 	if composite:
 		var r2: Array = snapshot.layer_meta("euv_171")["display_range"]
-		m.set_shader_parameter("comp_tex", snapshot.textures["euv_171"])
+		m.set_shader_parameter("comp_tex", snapshot.texture("euv_171"))
 		m.set_shader_parameter("comp_range", Vector2(r2[0], r2[1]))
 		m.set_shader_parameter("colormap", _warm_palette())
 	else:
 		m.set_shader_parameter("colormap", Colormap.texture(meta["colormap"]))
 	# Previous snapshot for the cross-fade (same layer).
-	var prev := _prev_snapshot if keep_transition and _blend < 1.0 else null
-	if prev != null and not (prev.textures.has(layer) and (not composite or prev.textures.has("euv_171"))):
+	var prev: Snapshot = null
+	if keep_transition:
+		prev = from if from != null else (_prev_snapshot if _blend < 1.0 else null)
+	if prev != null and not (prev.has_layer(layer) and (not composite or prev.has_layer("euv_171"))):
 		prev = null
-	m.set_shader_parameter("data_prev", prev.textures[layer] if prev != null else snapshot.textures[layer])
+	m.set_shader_parameter("data_prev", prev.texture(layer) if prev != null else snapshot.texture(layer))
 	if composite:
-		m.set_shader_parameter("comp_prev", prev.textures["euv_171"] if prev != null else snapshot.textures["euv_171"])
-	m.set_shader_parameter("blend", _blend if prev != null else 1.0)
-	m.set_shader_parameter("age_tex", snapshot.age_textures.get(layer))
-	m.set_shader_parameter("show_age", show_age and snapshot.age_textures.has(layer))
-	m.set_shader_parameter("synth_tex", snapshot.synthetic_textures.get(layer))
-	m.set_shader_parameter("show_synthetic", show_synthetic and snapshot.synthetic_textures.has(layer))
+		m.set_shader_parameter("comp_prev", prev.texture("euv_171") if prev != null else snapshot.texture("euv_171"))
+	if prev == null:
+		m.set_shader_parameter("blend", 1.0)
+	elif _playing_pair.is_empty():
+		m.set_shader_parameter("blend", _blend)
+	# Overlays are read from disk only when switched on.
+	var age_tex: Texture2D = snapshot.age_texture(layer) if show_age else null
+	m.set_shader_parameter("show_age", age_tex != null)
+	m.set_shader_parameter("age_tex", age_tex)
+	var syn_tex: Texture2D = snapshot.synthetic_texture(layer) if show_synthetic else null
+	m.set_shader_parameter("show_synthetic", syn_tex != null)
+	m.set_shader_parameter("synth_tex", syn_tex)
 
 
 func _apply_source_surface() -> void:
-	if snapshot == null or not snapshot.textures.has("br_source_surface"):
+	if snapshot == null or not snapshot.has_layer("br_source_surface"):
 		return
 	var r: Array = snapshot.layer_meta("br_source_surface")["display_range"]
-	_source_mat.set_shader_parameter("data_tex", snapshot.textures["br_source_surface"])
+	_source_mat.set_shader_parameter("data_tex", snapshot.texture("br_source_surface"))
 	_source_mat.set_shader_parameter("br_max", absf(r[1]))
 
 
-func _apply_corona() -> void:
-	if snapshot == null:
+func _apply_corona(s: Snapshot) -> void:
+	if s == null:
 		return
-	if snapshot.textures.has("open_field"):
-		_corona_mat.set_shader_parameter("open_tex", snapshot.textures["open_field"])
-	if snapshot.textures.has("br_source_surface"):
-		_corona_mat.set_shader_parameter("br_ss_tex", snapshot.textures["br_source_surface"])
-		var r: Array = snapshot.layer_meta("br_source_surface")["display_range"]
+	_corona_source = s
+	if s.has_layer("open_field"):
+		_corona_mat.set_shader_parameter("open_tex", s.texture("open_field"))
+	if s.has_layer("br_source_surface"):
+		_corona_mat.set_shader_parameter("br_ss_tex", s.texture("br_source_surface"))
+		var r: Array = s.layer_meta("br_source_surface")["display_range"]
 		_corona_mat.set_shader_parameter("br_ss_max", absf(r[1]))
 
 
@@ -302,18 +394,24 @@ func _apply_style() -> void:
 	var m := _surface_mat
 	m.set_shader_parameter("explore", explore)
 	m.set_shader_parameter("relief", 0.6 if powerful else 0.0)
-	m.set_shader_parameter("shimmer", 0.06 if (powerful and animate) else 0.0)
-	m.set_shader_parameter("hdr_gain", 2.2)
+	m.set_shader_parameter("shimmer", 0.07 if powerful else 0.0)
+	m.set_shader_parameter("boil_speed", 0.08 if animate else 0.0)
+	_chromo_mat.set_shader_parameter("animate", animate)
+	chromosphere.visible = explore
+	m.set_shader_parameter("hdr_gain", 1.3)
 	m.set_shader_parameter("rim_strength", 1.4 if explore else 0.0)
 	corona.visible = explore and show_corona
 	current_sheet.visible = show_current_sheet
-	_sheet_mat.set_shader_parameter("animate", animate)
-	_sheet_mat.set_shader_parameter("intensity", 0.25 if explore else 0.2)
+	current_sheet_prev.visible = show_current_sheet and current_sheet_prev.mesh != null and _line_fade < 1.0
+	for mat in [_sheet_mat, _sheet_prev_mat]:
+		mat.set_shader_parameter("animate", animate)
+		mat.set_shader_parameter("intensity", 0.25 if explore else 0.2)
 	info_label.visible = not explore     # the panel shows the date in Explore
 	for mat in [_ribbon_mat, _ribbon_prev_mat, _seed_mat]:
 		mat.set_shader_parameter("width", 0.011 if explore else 0.0035)
 		mat.set_shader_parameter("core_sharpness", 16.0 if explore else 4.0)
-		mat.set_shader_parameter("intensity", 0.7 if explore else 1.0)
+		mat.set_shader_parameter("min_pixel_width", 1.2 if explore else 1.8)
+		mat.set_shader_parameter("intensity", 0.6 if explore else 1.0)
 		mat.set_shader_parameter("pulse_strength", 1.2 if (explore and animate) else 0.0)
 	_seed_mat.set_shader_parameter("intensity", 1.6 if explore else 1.2)
 
@@ -365,40 +463,113 @@ func set_earth_marker(on: bool) -> void:
 
 # ------------------------------------------------------------------ field lines
 
-## Rebuilds the PFSS ribbons (and the current sheet) on a worker thread: a full
-## snapshot has a few hundred thousand vertices, too slow for the main thread in
-## VR. With `crossfade`, the old ribbons fade out while the new ones fade in.
-## Results from superseded requests are dropped.
+## Shows the PFSS ribbons and current sheet of the current snapshot, from the
+## mesh cache or built on a worker thread (a full snapshot has a few hundred
+## thousand vertices, too slow for the main thread in VR). With `crossfade`,
+## the old meshes fade out while the new ones fade in. Superseded results are
+## dropped.
 func rebuild_field_lines(crossfade := false) -> void:
 	_line_generation += 1
 	if snapshot == null:
 		field_lines.mesh = null
 		return
+	_check_options_changed()
+	if not _playing_pair.is_empty():
+		return                          # playback shows prebuilt meshes; the app prebuilds again
+	var cached := _cached_meshes(snapshot)
+	if not cached.is_empty():
+		_show_meshes(cached, crossfade)
+		return
 	var gen := _line_generation
-	var lines := snapshot.lines
-	var grid := snapshot.grid
+	var show := func(meshes: Dictionary) -> void:
+		if gen == _line_generation:
+			_show_meshes(meshes, crossfade)
+	_line_tasks.append(WorkerThreadPool.add_task(_build_task(snapshot, show)))
+
+
+func _check_options_changed() -> void:
+	var key := _options_key()
+	if key != _last_options_key:
+		_last_options_key = key
+		meshes_invalidated.emit()
+
+
+## Build and cache the meshes of `s` in the background (for playback ranges).
+## Emits `prebuilt(s)` when done, immediately if already cached.
+func prebuild(s: Snapshot) -> void:
+	if not _cached_meshes(s).is_empty():
+		prebuilt.emit(s)
+		return
+	if _prebuilding.get(s.id, "") == _options_key():
+		return
+	_prebuilding[s.id] = _options_key()
+	var done := func(_meshes: Dictionary) -> void:
+		_prebuilding.erase(s.id)
+		prebuilt.emit(s)
+	_line_tasks.append(WorkerThreadPool.add_task(_build_task(s, done)))
+
+
+func has_prebuilt(s: Snapshot) -> bool:
+	return not _cached_meshes(s).is_empty()
+
+
+## Drop cached meshes except those of the snapshots in `keep` (by id).
+func trim_mesh_cache(keep: Array) -> void:
+	for id in _mesh_cache.keys():
+		if not id in keep:
+			_mesh_cache.erase(id)
+
+
+func _cached_meshes(s: Snapshot) -> Dictionary:
+	if s == null:
+		return {}
+	var c: Dictionary = _mesh_cache.get(s.id, {})
+	return c if c.get("key", "") == _options_key() else {}
+
+
+## A worker task that builds the arrays of `s`, then (on the main thread)
+## turns them into meshes, caches them and calls `done(meshes)`.
+func _build_task(s: Snapshot, done: Callable) -> Callable:
+	var lines := s.lines
+	var grid := s.grid
 	var opt := line_options.copy()
-	var br_ss: Image = snapshot.images.get("br_source_surface")
-	var rss := snapshot.source_surface_radius()
-	_line_tasks.append(WorkerThreadPool.add_task(func() -> void:
+	var br_ss: Image = s.images.get("br_source_surface")
+	var rss := s.source_surface_radius()
+	var key := _options_key()
+	var id := s.id
+	return func() -> void:
 		var ribbons := RibbonMesh.build_arrays(lines, opt, grid)
 		var sheet := CurrentSheetMesh.build_arrays(br_ss, rss, SHEET_OUTER_RADIUS)
-		_on_lines_built.call_deferred(gen, ribbons, sheet, crossfade)))
+		_on_arrays_built.call_deferred(id, key, ribbons, sheet, done)
 
 
-func _on_lines_built(gen: int, ribbons: Array, sheet: Array, crossfade: bool) -> void:
-	if gen != _line_generation:
-		return
+func _on_arrays_built(id: String, key: String, ribbons: Array, sheet: Array, done: Callable) -> void:
+	var meshes := {"key": key, "ribbons": RibbonMesh.mesh_from_arrays(ribbons),
+			"sheet": CurrentSheetMesh.mesh_from_arrays(sheet)}
+	if key == _options_key():
+		_mesh_cache[id] = meshes
+	done.call(meshes)
+
+
+func _show_meshes(meshes: Dictionary, crossfade: bool) -> void:
 	if crossfade and field_lines.mesh != null:
 		field_lines_prev.mesh = field_lines.mesh
-		field_lines_prev.visible = true
+		current_sheet_prev.mesh = current_sheet.mesh
 		_line_fade = 0.0
 	else:
 		field_lines_prev.mesh = null
+		current_sheet_prev.mesh = null
 		_line_fade = 1.0
-	field_lines.mesh = RibbonMesh.mesh_from_arrays(ribbons)
-	current_sheet.mesh = CurrentSheetMesh.mesh_from_arrays(sheet)
+	field_lines.mesh = meshes.get("ribbons")
+	current_sheet.mesh = meshes.get("sheet")
 	_update_fades()
+
+
+## Everything that changes the look of the line meshes.
+func _options_key() -> String:
+	var o := line_options
+	return "%d|%d%d%d|%s|%.2f|%d" % [style, int(o.show_closed), int(o.show_open_positive),
+		int(o.show_open_negative), str(o.show_seed_kinds), o.density, o.color_mode]
 
 
 func _process(delta: float) -> void:
@@ -407,6 +578,8 @@ func _process(delta: float) -> void:
 		if WorkerThreadPool.is_task_completed(_line_tasks[i]):
 			WorkerThreadPool.wait_for_task_completion(_line_tasks[i])
 			_line_tasks.remove_at(i)
+	if not _playing_pair.is_empty():
+		return                          # show_blend() drives everything
 	var step := delta / maxf(transition_time, 1e-3)
 	if _blend < 1.0:
 		_blend = minf(_blend + step, 1.0)
@@ -424,7 +597,10 @@ func _update_fades() -> void:
 	var e := smoothstep(0.0, 1.0, _line_fade)
 	_ribbon_mat.set_shader_parameter("fade", e)
 	_ribbon_prev_mat.set_shader_parameter("fade", 1.0 - e)
-	field_lines_prev.visible = _line_fade < 1.0 and field_lines_prev.mesh != null
+	_sheet_mat.set_shader_parameter("fade", e)
+	_sheet_prev_mat.set_shader_parameter("fade", 1.0 - e)
+	field_lines_prev.visible = field_lines.visible and _line_fade < 1.0 and field_lines_prev.mesh != null
+	current_sheet_prev.visible = show_current_sheet and _line_fade < 1.0 and current_sheet_prev.mesh != null
 
 
 # ------------------------------------------------------------------ picking & seeding

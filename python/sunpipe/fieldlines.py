@@ -76,6 +76,52 @@ def open_field_map(output: "pfss.Output", width: int = 360, height: int = 180,
     return np.array([fl.polarity for fl in flines], dtype=np.int8).reshape(height, width)
 
 
+def clean_line(xyz: np.ndarray, spacing: float = 0.01, foot_r: float = 1.006) -> np.ndarray:
+    """
+    Tidy a traced polyline for display. Near the photosphere the tracer can
+    crawl: hundreds of steps of ~1e-5 R_sun with tiny jumps in between, and
+    occasionally the line doubles back. Rendered as ribbons those show up as
+    kinks, notches and over-bright patches. Steps:
+      1. keep a point only if it is >= 0.4 * spacing from the last kept one,
+      2. trim crawling ends: start/stop where the line rises above `foot_r`
+         (keeping one point below it, so footpoints still touch the surface),
+      3. remove spikes (turns of more than 60 deg between steps),
+      4. light 1-2-1 smoothing, then resample evenly every `spacing` R_sun.
+    """
+    if len(xyz) < 4:
+        return xyz
+    kept = [xyz[0]]
+    for q in xyz[1:]:
+        if np.linalg.norm(q - kept[-1]) >= 0.4 * spacing:
+            kept.append(q)
+    if np.linalg.norm(xyz[-1] - kept[-1]) > 0:
+        kept[-1] = xyz[-1]
+    p = np.asarray(kept)
+    r = np.linalg.norm(p, axis=1)
+    up = np.flatnonzero(r >= foot_r)
+    if len(up) >= 2:
+        p = p[max(up[0] - 1, 0):min(up[-1] + 2, len(p))]
+    for _ in range(4):                       # spikes: a point where the line turns back
+        if len(p) < 4:
+            break
+        d = np.diff(p, axis=0)
+        d /= np.linalg.norm(d, axis=1)[:, None] + 1e-12
+        cos_turn = np.sum(d[1:] * d[:-1], axis=1)
+        spike = np.concatenate([[False], cos_turn < 0.5, [False]])
+        if not spike.any():
+            break
+        p = p[~spike]
+    if len(p) < 3:
+        return p
+    for _ in range(2):                       # 1-2-1 smoothing, ends fixed
+        p[1:-1] = 0.25 * p[:-2] + 0.5 * p[1:-1] + 0.25 * p[2:]
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))])
+    if s[-1] < 2 * spacing:
+        return p
+    t = np.linspace(0.0, s[-1], max(int(round(s[-1] / spacing)) + 1, 2))
+    return np.stack([np.interp(t, s, p[:, k]) for k in range(3)], axis=-1)
+
+
 def trace(output: "pfss.Output", br_map, cfg) -> dict:
     """
     Trace field lines and pack them into flat arrays for export.
@@ -101,7 +147,7 @@ def trace(output: "pfss.Output", br_map, cfg) -> dict:
         if len(fl) < cfg.min_points:
             continue
         c = fl.coords
-        xyz = np.stack([c.cartesian.x, c.cartesian.y, c.cartesian.z], axis=-1).to_value(u.R_sun)
+        xyz = clean_line(np.stack([c.cartesian.x, c.cartesian.y, c.cartesian.z], axis=-1).to_value(u.R_sun))
         pts.append(xyz)
         offs.append(offs[-1] + len(xyz))
         pol.append(int(fl.polarity))

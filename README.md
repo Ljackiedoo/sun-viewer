@@ -28,13 +28,13 @@ python/                    data pipeline (runs outside Godot, or launched from t
   validate_snapshot.py     registration checks + quick-look figure for a snapshot
   export_colormaps.py      sunpy/matplotlib colour tables → assets/colormaps/*.png
   sunpipe/
-    fetch.py               GONG + AIA downloads with cache (no registration needed)
-    euv.py                 function 1: AIA → Carrington composite (+ data age)
-    magnetogram.py         synoptic map → PFSS boundary (rolled to start at lon 0)
-    pfss_model.py          function 2: magnetogram → PFSS (+ B grid export)
-    fieldlines.py          function 3: PFSS → field lines (seeding + tracing)
-    export.py              snapshot file format
-    config.py              every physics/numerics parameter in one place
+	fetch.py               GONG + AIA downloads with cache (no registration needed)
+	euv.py                 function 1: AIA → Carrington composite (+ data age)
+	magnetogram.py         synoptic map → PFSS boundary (rolled to start at lon 0)
+	pfss_model.py          function 2: magnetogram → PFSS (+ B grid export)
+	fieldlines.py          function 3: PFSS → field lines (seeding + tracing)
+	export.py              snapshot file format
+	config.py              every physics/numerics parameter in one place
 data/snapshots/            shipped snapshots (Git LFS)
 scenes/main.tscn           entry scene
 scripts/
@@ -91,6 +91,13 @@ current sheet as a 3-D surface, bloom, and smooth rotation/cross-fades between
 snapshots during playback. *Science* shows the exact colour tables and thin
 lines. *Powerful* targets desktop GPUs; *Performance* (fewer lines, no relief,
 less bloom) targets standalone headsets and integrated GPUs.
+
+**Time playback.** Play runs continuously: solar time advances at a chosen
+number of days per second, and every frame shows the Sun interpolated between
+the two neighbouring snapshots (smooth rotation, cross-faded images, field
+lines and current sheet). The *From / To* range is loaded and its meshes are
+built before playback starts, so it never pauses (about 25 MB of RAM and GPU
+memory per snapshot; up to 60 snapshots at *Powerful*, 15 at *Performance*).
 
 **Figures from the command line** (user arguments after `--`, see `scripts/main.gd`
 for all, e.g. `--style=science`, `--quality=performance`, `--synthetic`,

@@ -18,6 +18,8 @@ const MUTED := Color(0.62, 0.64, 0.7)
 const FONT := 19
 const SMALL := 15
 const EARTH_FIELD_G := 0.5        # Earth's surface field, for comparisons
+const MONTHS := ["January", "February", "March", "April", "May", "June", "July", "August",
+	"September", "October", "November", "December"]
 
 var app: SunViewerApp
 
@@ -40,6 +42,16 @@ var _readout: Label
 var _timeline: HSlider
 var _play_button: Button
 var _speed_label: Label
+var _range_from: Label
+var _range_to: Label
+var _prepare_bar: ProgressBar
+var _prepare_label: Label
+var _series := false
+var _series_box: VBoxContainer
+var _every_hours := 24.0
+var _summary: Label
+var _quick: CheckButton
+var _log_toggle: CheckButton
 var _corona_toggle: Control
 var _science_box: VBoxContainer
 var _snapshot_list: ItemList
@@ -51,6 +63,7 @@ var _date := {}
 var _updating := false
 var _date_initialised := false
 var _layer_group := ButtonGroup.new()
+var _section_setters := {}    # title -> Callable(open: bool)
 
 
 func setup(app_: SunViewerApp) -> void:
@@ -61,6 +74,8 @@ func setup(app_: SunViewerApp) -> void:
 	_build()
 	app.current_changed.connect(_on_current_changed)
 	app.playing_changed.connect(func(p): _play_button.text = "❚❚  Pause" if p else "▶  Play")
+	app.playback_changed.connect(_on_playback_changed)
+	app.play_time_changed.connect(_on_play_time)
 	app.hover_changed.connect(_on_hover)
 	app.view_changed.connect(_sync_view)
 	app.library.library_changed.connect(_refresh_snapshot_list)
@@ -73,6 +88,15 @@ func setup(app_: SunViewerApp) -> void:
 	_refresh_snapshot_list()
 	_sync_view()
 	_on_hover({})
+	_on_playback_changed()
+	_update_summary()
+	# --open-sections=Time,Get new data  --no-welcome  (screenshots / documentation)
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--open-sections="):
+			for t in _section_setters:
+				_section_setters[t].call(t in a.trim_prefix("--open-sections=").split(","))
+		elif a == "--no-welcome":
+			_welcome.visible = false
 
 
 # ================================================================== layout
@@ -127,7 +151,7 @@ func _build() -> void:
 	outer.add_child(HSeparator.new())
 	_build_legend(outer)
 	_readout = _label("", FONT - 1, TEXT, true)
-	_readout.custom_minimum_size.y = 118
+	_readout.custom_minimum_size.y = 96
 	outer.add_child(_readout)
 
 
@@ -135,11 +159,12 @@ func _build_welcome(parent: Control) -> void:
 	_welcome = _card(parent, Color(1, 1, 1, 0.05))
 	var v := VBoxContainer.new()
 	_welcome.add_child(v)
-	v.add_child(_label("Welcome! This is our Sun, made from real telescope data.", FONT, TEXT, true))
-	v.add_child(_label("• Point at the Sun to find out what you're looking at.\n"
-		+ "• Grab it (grip / right mouse) to turn it around.\n"
-		+ "• Press Play to watch it change day by day.", FONT - 1, MUTED, true))
-	var ok := _button(v, "Got it", func(): _welcome.visible = false)
+	v.add_child(_label("This is the Sun on the date shown above, built from real telescope images.",
+		FONT, TEXT, true))
+	v.add_child(_label("• Point at it to find out what you are looking at.\n"
+		+ "• Hold the grip (right mouse button on a computer) to turn it.\n"
+		+ "• Press Play to watch the days go by.", FONT - 1, MUTED, true))
+	var ok := _button(v, "OK", func(): _welcome.visible = false)
 	ok.size_flags_horizontal = Control.SIZE_SHRINK_END
 
 
@@ -190,13 +215,28 @@ func _build_time(box: VBoxContainer) -> void:
 	_timeline.custom_minimum_size.y = 40
 	_timeline.value_changed.connect(func(v): if not _updating: app.select_snapshot(int(v)))
 	box.add_child(_timeline)
-	_speed_label = _label("", SMALL, MUTED)
+
 	var set_speed := func(v: float) -> void:
-		app.play_interval = v
+		app.set_play_rate(v)
 		_update_speed_label()
-	_slider(box, "Seconds per day", 0.6, 5.0, app.play_interval, 0.1, set_speed)
+	_slider(box, "Speed", 0.1, 4.0, app.play_rate, 0.05, set_speed)
+	_speed_label = _label("", SMALL, MUTED)
 	box.add_child(_speed_label)
 	_update_speed_label()
+
+	box.add_child(_label("Play these days", FONT, TEXT))
+	_range_from = _range_row(box, "From", func(d): app.set_range(app.range_lo + d, _range_hi_index()))
+	_range_to = _range_row(box, "To", func(d): app.set_range(app.range_lo, _range_hi_index() + d))
+	var buttons := HBoxContainer.new()
+	box.add_child(buttons)
+	_button(buttons, "All days", func(): app.set_range(0, app.library.snapshots.size() - 1))
+	_button(buttons, "Prepare now", app.prepare_range)
+	_prepare_bar = ProgressBar.new()
+	_prepare_bar.custom_minimum_size.y = 18
+	_prepare_bar.show_percentage = false
+	box.add_child(_prepare_bar)
+	_prepare_label = _label("", SMALL, MUTED, true)
+	box.add_child(_prepare_label)
 
 
 func _build_tools(box: VBoxContainer) -> void:
@@ -247,21 +287,45 @@ func _build_settings(box: VBoxContainer) -> void:
 
 
 func _build_data(box: VBoxContainer) -> void:
-	box.add_child(_label("Downloads a magnetic map (NSO/GONG) and SDO images for any date "
-		+ "since 2010, computes the field and adds the days to the timeline. Takes about "
-		+ "a minute per day.", SMALL, MUTED, true))
+	box.add_child(_label("Fetch real data for any date since May 2010. The viewer downloads a "
+		+ "magnetic map and SDO images and calculates the field lines.", SMALL, MUTED, true))
+	var choose := func(i: int) -> void:
+		_series = i == 1
+		_series_box.visible = _series
+		_update_summary()
+	_segmented(box, ["One moment", "A series of days"], choose)
+
+	box.add_child(_label("Date and time (UTC)", FONT, TEXT))
 	_date["year"] = _stepper(box, "Year", 2010, 2030, 2017)
 	_date["month"] = _stepper(box, "Month", 1, 12, 9)
 	_date["day"] = _stepper(box, "Day", 1, 31, 6)
-	_date["hour"] = _stepper(box, "Hour (UTC)", 0, 23, 0)
-	_date["count"] = _stepper(box, "Days", 1, 60, 1)
-	_date["step"] = _stepper(box, "Hours apart", 1, 240, 24)
-	var quick := CheckButton.new()
-	quick.text = "Quick (fewer lines)"
-	box.add_child(quick)
+	_date["hour"] = _stepper(box, "Hour", 0, 23, 0)
+
+	_series_box = VBoxContainer.new()
+	_series_box.visible = false
+	box.add_child(_series_box)
+	_date["count"] = _stepper(_series_box, "How many", 2, 60, 8)
+	_series_box.add_child(_label("One every", FONT - 1, TEXT))
+	var every := [6.0, 12.0, 24.0, 48.0]
+	var set_every := func(i: int) -> void:
+		_every_hours = every[i]
+		_update_summary()
+	var seg := _segmented(_series_box, ["6 hours", "12 hours", "day", "2 days"], set_every)
+	seg[2].button_pressed = true
+	for st in _date.values():
+		st.changed.connect(_update_summary)
+
+	_quick = CheckButton.new()
+	_quick.text = "Quick preview (fewer field lines)"
+	_quick.toggled.connect(func(_on): _update_summary())
+	box.add_child(_quick)
+	_summary = _label("", FONT - 1, ACCENT, true)
+	box.add_child(_summary)
+
 	var row := HBoxContainer.new()
 	box.add_child(row)
-	_build_button = _button(row, "Download && build", func(): _start_build(quick.button_pressed))
+	_build_button = _button(row, "Download", func(): _start_build(_quick.button_pressed))
+	_build_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_button(row, "Cancel", app.runner.cancel)
 	_progress = ProgressBar.new()
 	_progress.max_value = 1.0
@@ -269,10 +333,15 @@ func _build_data(box: VBoxContainer) -> void:
 	box.add_child(_progress)
 	_status = _label("", SMALL, MUTED, true)
 	box.add_child(_status)
+	_log_toggle = CheckButton.new()
+	_log_toggle.text = "Show technical log"
+	box.add_child(_log_toggle)
 	_log = RichTextLabel.new()
 	_log.scroll_following = true
 	_log.custom_minimum_size.y = 150
 	_log.add_theme_font_size_override("normal_font_size", 13)
+	_log.visible = false
+	_log_toggle.toggled.connect(func(on): _log.visible = on)
 	box.add_child(_log)
 
 
@@ -374,9 +443,7 @@ func _update_about() -> void:
 
 func _update_date(s: Snapshot) -> void:
 	var dt := Time.get_datetime_dict_from_unix_time(int(s.unix_time))
-	var months := ["January", "February", "March", "April", "May", "June", "July", "August",
-		"September", "October", "November", "December"]
-	_date_label.text = "%d %s %d" % [dt["day"], months[dt["month"] - 1], dt["year"]]
+	_date_label.text = "%d %s %d" % [dt["day"], MONTHS[dt["month"] - 1], dt["year"]]
 	var n := app.library.snapshots.size()
 	_time_label.text = "%02d:%02d UT  ·  snapshot %d of %d" % [dt["hour"], dt["minute"],
 		app.current_index + 1, n]
@@ -427,13 +494,88 @@ func _sync_view() -> void:
 
 
 func _update_speed_label() -> void:
-	_speed_label.text = "While playing, one day passes every %.1f s." % app.play_interval
+	var r := app.play_rate
+	_speed_label.text = ("%.1f days per second" % r) if r >= 1.05 else (
+		"1 day per second" if r > 0.95 else "1 day every %.1f seconds" % (1.0 / r))
 
 
-## Pointer read-out: plain language in Explore, numbers in Science.
+func _range_hi_index() -> int:
+	var n := app.library.snapshots.size()
+	return n - 1 if app.range_hi < 0 else app.range_hi
+
+
+## A "From / To" row: label, ◀, date, ▶. `step` gets -1 or +1.
+func _range_row(parent: Control, text: String, step: Callable) -> Label:
+	var row := HBoxContainer.new()
+	parent.add_child(row)
+	var l := _label(text, FONT - 1, TEXT)
+	l.custom_minimum_size.x = 70
+	row.add_child(l)
+	_button(row, "◀", func(): step.call(-1))
+	var d := _label("", FONT - 1, ACCENT)
+	d.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	d.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	row.add_child(d)
+	_button(row, "▶", func(): step.call(1))
+	return d
+
+
+func _on_playback_changed() -> void:
+	var snaps := app.library.snapshots
+	if snaps.is_empty():
+		return
+	var idx := app.range_indices()
+	_range_from.text = _short_date(snaps[idx[0]])
+	_range_to.text = _short_date(snaps[idx[-1]])
+	var n := idx.size()
+	_prepare_bar.max_value = maxi(app.prepare_total, 1)
+	_prepare_bar.value = app.prepare_done
+	_update_speed_label()
+	if app.prepared:
+		_prepare_label.text = "Ready: %d snapshots loaded, playback runs smoothly." % n
+	elif app.preparing:
+		_prepare_label.text = "Loading %d of %d…" % [app.prepare_done, app.prepare_total]
+	else:
+		var over := " (limited to %d at this quality setting)" % app.max_range_size() if app.range_indices().size() >= app.max_range_size() else ""
+		_prepare_label.text = "%d snapshots%s. They are loaded into memory when you press Play (about %d MB)." % [
+			n, over, n * 25]
+
+
+func _on_play_time(unix_time: float) -> void:
+	var dt := Time.get_datetime_dict_from_unix_time(int(unix_time))
+	_date_label.text = "%d %s %d" % [dt["day"], MONTHS[dt["month"] - 1], dt["year"]]
+	_time_label.text = "%02d:%02d UT  ·  playing" % [dt["hour"], dt["minute"]]
+
+
+func _short_date(s: Snapshot) -> String:
+	var dt := Time.get_datetime_dict_from_unix_time(int(s.unix_time))
+	return "%d %s %d, %02d:%02d" % [dt["day"], MONTHS[dt["month"] - 1].substr(0, 3), dt["year"], dt["hour"], dt["minute"]]
+
+
+func _update_summary() -> void:
+	if _summary == null:
+		return
+	var d := {"year": _date["year"].value, "month": _date["month"].value,
+			"day": _date["day"].value, "hour": _date["hour"].value, "minute": 0, "second": 0}
+	var t := Time.get_unix_time_from_datetime_dict(d)
+	var first := Time.get_datetime_dict_from_unix_time(t)
+	var n: int = _date["count"].value if _series else 1
+	var minutes := ceili(n * (0.7 if _quick.button_pressed else 1.5))
+	if not _series:
+		_summary.text = "1 snapshot: %d %s %d, %02d:00 UT. Takes about %d minute%s." % [
+			first["day"], MONTHS[first["month"] - 1], first["year"], first["hour"], minutes,
+			"" if minutes == 1 else "s"]
+		return
+	var last := Time.get_datetime_dict_from_unix_time(t + int((n - 1) * _every_hours * 3600.0))
+	var every: String = {6.0: "every 6 hours", 12.0: "every 12 hours", 24.0: "one per day", 48.0: "every 2 days"}[_every_hours]
+	_summary.text = "%d snapshots from %d %s to %d %s %d, %s. Takes about %d minutes." % [
+		n, first["day"], MONTHS[first["month"] - 1].substr(0, 3), last["day"],
+		MONTHS[last["month"] - 1].substr(0, 3), last["year"], every, minutes]
+
+
 func _on_hover(info: Dictionary) -> void:
 	if info.is_empty():
-		_readout.text = "Point at the Sun to see what's there."
+		_readout.text = "Point at the Sun to see what is there."
 		_readout.add_theme_color_override("font_color", MUTED)
 		return
 	_readout.add_theme_color_override("font_color", TEXT)
@@ -451,17 +593,17 @@ func _on_hover(info: Dictionary) -> void:
 		_readout.text = "\n".join(lines)
 		return
 	var out := []
-	out.append("Open magnetic field: the solar wind escapes into space here." if absf(open_v) > 0.5
-		else "Magnetic loops: the field arches back down to the Sun.")
+	out.append("Open field: gas can escape along it into space as solar wind." if absf(open_v) > 0.5
+		else "Closed field: the field lines here arch back down to the surface.")
 	if absf(br) < 2.0:
-		out.append("Magnetic field: very weak at the surface here.")
+		out.append("Magnetic field at the surface: very weak here.")
 	else:
-		out.append("Magnetic field: %.0f gauss, pointing %s — about %s× Earth's." % [absf(br),
-			"out" if br > 0 else "in", _round_nice(absf(br) / EARTH_FIELD_G)])
+		out.append("Magnetic field: %.0f gauss, pointing %s (about %s times Earth's)." % [absf(br),
+			"outward" if br > 0 else "inward", _round_nice(absf(br) / EARTH_FIELD_G)])
 	if syn > 0.5:
-		out.append("Never observed: filled in by texture synthesis.")
+		out.append("No spacecraft saw this area; it is filled in.")
 	elif not is_nan(age):
-		out.append("Observed at this moment." if age < 0.75 else "Observed %.0f days away from this moment." % age)
+		out.append("Image taken on this date." if age < 0.75 else "Image taken %.0f days from this date." % age)
 	_readout.text = "\n".join(out)
 
 
@@ -478,7 +620,8 @@ func _start_build(quick: bool) -> void:
 	var t := Time.get_unix_time_from_datetime_dict(d)
 	var start := Time.get_datetime_string_from_unix_time(t).substr(0, 16)
 	_log.clear()
-	app.runner.build(start, _date["count"].value, _date["step"].value, quick)
+	var n: int = _date["count"].value if _series else 1
+	app.runner.build(start, n, _every_hours, quick)
 
 
 func _set_building(on: bool) -> void:
@@ -495,7 +638,7 @@ func _on_build_progress(f: float, msg: String) -> void:
 
 func _on_build_finished(ok: bool) -> void:
 	_set_building(false)
-	_status.text = "Done: the new days are on the timeline." if ok else "Something went wrong, see the log."
+	_status.text = "Done. The new snapshots are on the timeline." if ok else "Something went wrong; see the technical log."
 
 
 # ================================================================== widget helpers
@@ -550,6 +693,7 @@ func _section(parent: Control, title: String, open: bool) -> VBoxContainer:
 		header.text = ("▾   " if o else "▸   ") + title
 	set_open.call(open)
 	header.pressed.connect(func(): set_open.call(not margin.visible))
+	_section_setters[title] = set_open
 	return body
 
 
@@ -684,6 +828,7 @@ func _make_theme() -> Theme:
 
 ## Integer field with big −/+ buttons (usable with a VR laser pointer).
 class Stepper extends HBoxContainer:
+	signal changed
 	var value: int
 	var lo: int
 	var hi: int
@@ -709,6 +854,7 @@ class Stepper extends HBoxContainer:
 	func set_value(v: int) -> void:
 		value = clampi(v, lo, hi)
 		_label.text = str(value)
+		changed.emit()
 
 	func _make_button(d: int) -> Button:
 		var b := Button.new()

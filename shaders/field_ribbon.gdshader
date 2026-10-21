@@ -11,6 +11,7 @@
 //           measured along the magnetic field direction
 //   UV2     x: field strength 0..1 (log scale), y: radial fade 0..1
 //   COLOR   rgb: base colour, a: line intensity
+//   CUSTOM0 x: end taper 0..1 (0 where the line meets the photosphere)
 shader_type spatial;
 render_mode unshaded, blend_add, depth_draw_never, cull_disabled, skip_vertex_transform, fog_disabled;
 
@@ -26,6 +27,7 @@ uniform float pulse_speed = 0.25;       // R_sun per second along B
 varying vec2 v_uv;
 varying vec4 v_color;
 varying float v_strength;
+varying float v_taper;
 
 void vertex() {
 	vec3 p = (MODELVIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -36,14 +38,18 @@ void vertex() {
 	float sl = length(side);
 	side = sl > 1e-4 ? side / sl : vec3(1.0, 0.0, 0.0);
 	float metres_per_rsun = length(MODELVIEW_MATRIX[0].xyz);
-	float w = width * (0.55 + 0.9 * UV2.x) * metres_per_rsun;
+	float taper = CUSTOM0.x;
+	// Narrow (rather than twist) where the line points at the camera, and to
+	// nothing at footpoints.
+	float w = width * (0.55 + 0.9 * UV2.x) * metres_per_rsun * smoothstep(0.0, 0.3, sl) * sqrt(taper);
 	// Keep at least ~min_pixel_width on screen: a pixel subtends about 2 * |z| / (P[1][1] * height).
 	float px = 2.0 * abs(p.z) / (PROJECTION_MATRIX[1][1] * VIEWPORT_SIZE.y);
-	w = max(w, px * min_pixel_width);
+	w = max(w, px * min_pixel_width * taper);
 	VERTEX = p + side * UV.x * w;
 	v_uv = UV;
 	v_color = COLOR;
 	v_strength = UV2.x;
+	v_taper = taper;
 	v_color.a *= UV2.y;
 }
 
@@ -57,6 +63,6 @@ void fragment() {
 		pulse = pulse_strength * smoothstep(0.75, 1.0, ph) * (1.0 - smoothstep(0.98, 1.0, ph));
 	}
 	vec3 hot = mix(v_color.rgb, vec3(1.0, 0.92, 0.78), 0.2 + 0.45 * v_strength);
-	vec3 col = v_color.rgb * glow * 0.35 + hot * core * (0.5 + 1.1 * v_strength);
-	ALBEDO = col * (1.0 + pulse) * intensity * fade * v_color.a;
+	vec3 col = v_color.rgb * glow * 0.35 + hot * core * (0.45 + 0.7 * v_strength);
+	ALBEDO = col * (1.0 + pulse) * intensity * fade * v_color.a * v_taper;
 }

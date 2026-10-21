@@ -21,11 +21,14 @@ extends Node3D
 ##   --synthetic             show regions filled by texture synthesis
 ##   --play                  start time playback
 ##   --frames=<n>            frames to wait before --screenshot (default 40)
+##   --stats                 print frame rate and playback state every second
 
 signal current_changed(index: int)
 signal playing_changed(playing: bool)
 signal hover_changed(info: Dictionary)   ## SunSystem.probe() result, {} when not on the Sun
 signal view_changed
+signal playback_changed                 ## range, preparation progress or rate changed
+signal play_time_changed(unix_time: float)
 
 const XR_RIG := preload("res://scripts/rigs/xr_rig.gd")
 const DESKTOP_RIG := preload("res://scripts/rigs/desktop_rig.gd")
@@ -41,16 +44,27 @@ const SUN_HOME := Transform3D(Basis.IDENTITY, Vector3(0, 1.35, -1.6))
 
 var current_index := -1
 var playing := false
-var play_interval := 2.0:     ## seconds per snapshot during playback
-	set(v):
-		play_interval = v
-		if sun != null:
-			sun.transition_time = minf(1.5, v * 0.85)
 var rig: Node3D
 
-var _play_clock := 0.0
+## Continuous playback: solar time runs at `play_rate` days per second and
+## every rendered frame shows the Sun interpolated between the two snapshots
+## around that moment (rotation, textures, field lines). Playback runs over
+## the snapshots range_lo..range_hi, which are loaded and prebuilt first
+## ("prepared") so it never has to wait.
+var play_rate := 1.0                    ## days per second
+var range_lo := 0
+var range_hi := -1                      ## -1: last snapshot
+var prepared := false
+var preparing := false
+var prepare_done := 0
+var prepare_total := 0
+var play_time := 0.0                    ## unix seconds of the frame on screen
+
+var _prepare_ids := {}                  # id -> true while waiting for it
 var _args := {}
 var _screenshot_frames := -1
+var _stats_clock := 0.0
+var _loop_hold := 0.0
 
 
 func _ready() -> void:
@@ -64,8 +78,10 @@ func _ready() -> void:
 	library.library_changed.connect(_on_library_changed)
 	runner.snapshot_built.connect(_on_snapshot_built)
 
-	sun.transition_time = minf(1.5, play_interval * 0.85)
+	sun.transition_time = 1.0
 	sun.settings_changed.connect(_apply_environment)
+	sun.prebuilt.connect(_on_prebuilt)
+	sun.meshes_invalidated.connect(_on_meshes_invalidated)
 	_apply_view_args()          # before the rig builds its panel, so the panel shows this state
 	rig = _create_rig()
 	add_child(rig)
@@ -101,6 +117,8 @@ func _create_rig() -> Node3D:
 func select_snapshot(index: int) -> void:
 	if library.snapshots.is_empty():
 		return
+	if playing:
+		set_playing(false)
 	current_index = clampi(index, 0, library.snapshots.size() - 1)
 	current_changed.emit(current_index)
 	library.request(current_index)
@@ -110,37 +128,176 @@ func step(delta: int) -> void:
 	select_snapshot(current_index + delta)
 
 
-func set_playing(on: bool) -> void:
-	playing = on and library.snapshots.size() > 1
-	_play_clock = 0.0
-	playing_changed.emit(playing)
-
-
 func current_snapshot() -> Snapshot:
 	return library.snapshots[current_index] if current_index >= 0 and current_index < library.snapshots.size() else null
 
 
-func _process(delta: float) -> void:
+# ------------------------------------------------------------------ continuous playback
+
+## Most snapshots kept prepared at once (each ~25 MB RAM and ~25 MB GPU memory).
+func max_range_size() -> int:
+	return 60 if sun.quality == SunSystem.Quality.POWERFUL else 15
+
+
+func range_indices() -> Array[int]:
+	var out: Array[int] = []
+	var n := library.snapshots.size()
+	if n == 0:
+		return out
+	var hi := n - 1 if range_hi < 0 else mini(range_hi, n - 1)
+	var lo := clampi(range_lo, 0, hi)
+	for i in range(lo, mini(hi, lo + max_range_size() - 1) + 1):
+		out.append(i)
+	return out
+
+
+func set_range(lo: int, hi: int) -> void:
+	var n := library.snapshots.size()
+	range_lo = clampi(lo, 0, maxi(n - 1, 0))
+	range_hi = clampi(hi, range_lo, maxi(n - 1, 0))
+	_unprepare()
+
+
+func set_play_rate(days_per_second: float) -> void:
+	play_rate = days_per_second
+	playback_changed.emit()
+
+
+## Load every snapshot of the range and build its meshes in the background.
+## playback_changed reports progress; play starts by itself once ready if
+## Play was pressed.
+func prepare_range() -> void:
+	var idx := range_indices()
+	if idx.size() < 2:
+		return
+	var list: Array = []
+	var ids: Array = []
+	for i in idx:
+		list.append(library.snapshots[i])
+		ids.append(library.snapshots[i].id)
+	library.prewarm_layers = sun.display_layers()
+	library.pin(list)
+	sun.trim_mesh_cache(ids)
+	_prepare_ids.clear()
+	for id in ids:
+		_prepare_ids[id] = true
+	prepare_total = ids.size()
+	prepare_done = 0
+	prepared = false
+	preparing = true
+	playback_changed.emit()
+	for i in idx:
+		var s := library.snapshots[i]
+		if s.is_loaded:
+			s.create_textures(library.prewarm_layers)
+			sun.prebuild(s)
+		else:
+			library.prefetch(i)
+
+
+func _unprepare() -> void:
+	prepared = false
+	preparing = false
+	_prepare_ids.clear()
+	prepare_done = 0
 	if playing:
-		_play_clock += delta
-		var next := (current_index + 1) % library.snapshots.size()
-		# Only advance once the next frame is in memory, so playback never stalls on I/O.
-		if _play_clock >= play_interval and library.is_ready(next):
-			_play_clock = 0.0
-			select_snapshot(next)
+		set_playing(false)
+	playback_changed.emit()
+
+
+func _on_prebuilt(s: Snapshot) -> void:
+	if not _prepare_ids.has(s.id):
+		return
+	_prepare_ids.erase(s.id)
+	prepare_done = prepare_total - _prepare_ids.size()
+	if _prepare_ids.is_empty():
+		preparing = false
+		prepared = true
+	playback_changed.emit()
+
+
+func _on_meshes_invalidated() -> void:
+	# Line options changed: cached meshes are stale. Rebuild the range if it was in use.
+	if prepared or preparing:
+		var was_playing := playing
+		prepare_range()
+		playing = was_playing
+
+
+func set_playing(on: bool) -> void:
+	if on and library.snapshots.size() < 2:
+		on = false
+	playing = on
+	if on:
+		var idx := range_indices()
+		var t_lo := library.snapshots[idx[0]].unix_time
+		var t_hi := library.snapshots[idx[-1]].unix_time
+		var cur := current_snapshot()
+		play_time = cur.unix_time if cur != null and cur.unix_time >= t_lo and cur.unix_time < t_hi else t_lo
+		if not prepared and not preparing:
+			prepare_range()
+	playing_changed.emit(playing)
+
+
+func _process(delta: float) -> void:
+	if playing and prepared:
+		_advance_playback(delta)
+	if _args.has("stats"):
+		_stats_clock += delta
+		if _stats_clock >= 1.0:
+			_stats_clock = 0.0
+			print("[stats] t=%.1fs fps=%d prepared=%s %d/%d playing=%s play_time=%s" % [
+				Time.get_ticks_msec() / 1000.0, Engine.get_frames_per_second(), prepared,
+				prepare_done, prepare_total, playing,
+				Time.get_datetime_string_from_unix_time(int(play_time))])
+	if _args.has("screenshot") and _screenshot_frames < 0 and sun.snapshot != null:
+		_screenshot_frames = int(_args.get("frames", "40"))
 	if _screenshot_frames > 0:
 		_screenshot_frames -= 1
 		if _screenshot_frames == 0:
 			_save_screenshot()
 
 
+func _advance_playback(delta: float) -> void:
+	var idx := range_indices()
+	if idx.size() < 2:
+		return
+	var t_lo := library.snapshots[idx[0]].unix_time
+	var t_hi := library.snapshots[idx[-1]].unix_time
+	if _loop_hold > 0.0:
+		_loop_hold -= delta             # turning back to the start of the loop
+		return
+	play_time += delta * play_rate * 86400.0
+	if play_time >= t_hi:
+		# Loop: turn smoothly back to the first snapshot, then continue.
+		play_time = t_lo
+		_loop_hold = sun.transition_time
+		sun.show_snapshot(library.snapshots[idx[0]])
+		current_index = idx[0]
+		current_changed.emit(current_index)
+		return
+	# Bracketing snapshots a <= play_time < b.
+	var k := 0
+	while k < idx.size() - 2 and library.snapshots[idx[k + 1]].unix_time <= play_time:
+		k += 1
+	var a := library.snapshots[idx[k]]
+	var b := library.snapshots[idx[k + 1]]
+	var f := (play_time - a.unix_time) / maxf(b.unix_time - a.unix_time, 1.0)
+	sun.show_blend(a, b, f)
+	var nearest := idx[k] if f < 0.5 else idx[k + 1]
+	if nearest != current_index:
+		current_index = nearest
+		current_changed.emit(current_index)
+	play_time_changed.emit(play_time)
+
+
 func _on_snapshot_loaded(s: Snapshot) -> void:
-	if s != current_snapshot():
+	if _prepare_ids.has(s.id):
+		sun.prebuild(s)               # part of the playback range
+	if playing or s != current_snapshot():
 		return          # a prefetch finished; it will be used later
 	sun.show_snapshot(s)
 	library.prefetch((current_index + 1) % library.snapshots.size())
-	if _args.has("screenshot") and _screenshot_frames < 0:
-		_screenshot_frames = int(_args.get("frames", "40"))
 
 
 func _apply_view_args() -> void:

@@ -38,13 +38,13 @@ from scipy.ndimage import (binary_dilation, distance_transform_edt, gaussian_fil
 
 from .grids import car_pixel_centres
 
-PROJ_SIZE = 256            # local projection: PROJ_SIZE x PROJ_SIZE pixels
+PROJ_SIZE = 384            # local projection: PROJ_SIZE x PROJ_SIZE pixels (~texture resolution)
 PROJ_MARGIN_DEG = 12.0     # observed margin around the hole inside the projection
-RING_PX = 40               # width (projection px) of the training ring around the hole
-LOWPASS_SIGMA_PX = 5.0     # background / detail split
-FEATURE_SIGMA_PX = 3.0     # smoothing of the open/|Br| guidance maps
-PATCH = 20                 # quilting patch size and overlap (projection px)
-OVERLAP = 6
+RING_PX = 60               # width (projection px) of the training ring around the hole
+LOWPASS_SIGMA_PX = 7.0     # background / detail split
+FEATURE_SIGMA_PX = 4.5     # smoothing of the open/|Br| guidance maps
+PATCH = 28                 # quilting patch size and overlap (projection px)
+OVERLAP = 8
 CANDIDATES = 300           # random source patches tried per destination patch
 CLASS_PENALTY = 4.0        # cost (in units of mean overlap SSD) for a field-type mismatch
 SMALL_HOLE_PX = 64         # holes smaller than this (texture px) are only Laplace-filled

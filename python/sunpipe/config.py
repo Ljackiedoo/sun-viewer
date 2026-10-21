@@ -18,9 +18,11 @@ FORMAT_VERSION = 1
 @dataclass
 class EUVConfig:
     wavelengths: tuple = (171, 193, 304)
-    # Output Carrington (plate carree) grid for the EUV textures.
-    width: int = 1024
-    height: int = 512
+    # Output Carrington (plate carree) grid for the EUV textures. 2048 wide is
+    # 0.18 deg per pixel, about what the 1024^2 AIA synoptic images resolve at
+    # disc centre (finer needs full-resolution AIA and 4x the GPU memory).
+    width: int = 2048
+    height: int = 1024
     # Pixels whose cosine of heliocentric angle mu is below this are treated as
     # unusable. 0.1 (not 0.25) because the centre-to-limb correction and the
     # mu**3 blend weights keep grazing views from mattering where anything

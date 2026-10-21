@@ -82,6 +82,10 @@ func summary() -> String:
 
 # ------------------------------------------------------------------ loading
 
+## Reads what every view needs: the layer images, field lines and B grid.
+## Safe on a worker thread. Data-age and synthetic masks are read lazily
+## (see age_image / synthetic_image) and GPU textures are created on first
+## use (texture()), so a playback range of dozens of snapshots fits in memory.
 func load_data() -> void:
 	images.clear()
 	age_images.clear()
@@ -93,14 +97,6 @@ func load_data() -> void:
 			load_error = "missing " + str(meta["file"])
 			return
 		images[layer] = img
-		if meta.has("age_file"):
-			var age := _load_image(meta["age_file"])
-			if age != null:
-				age_images[layer] = age
-		if meta.has("synthetic_file"):
-			var syn := _load_image(meta["synthetic_file"])
-			if syn != null:
-				synthetic_images[layer] = syn
 	lines = FieldLineSet.from_files(dir, manifest["fieldlines"])
 	grid = FieldGrid.from_npy(Npy.load_file(dir.path_join(manifest["field_grid"]["file"])),
 			source_surface_radius())
@@ -110,13 +106,49 @@ func load_data() -> void:
 	is_loaded = true
 
 
-func create_textures() -> void:
-	for layer in images:
+## Upload the given layers to the GPU now (e.g. before playback), so showing
+## them later costs nothing. Main thread.
+func create_textures(layers: Array = []) -> void:
+	for layer in layers:
+		texture(layer)
+
+
+func has_layer(layer: String) -> bool:
+	return images.has(layer)
+
+
+## GPU texture of a layer, created on first use. Null if the layer is missing.
+func texture(layer: String) -> Texture2D:
+	if not textures.has(layer) and images.has(layer):
 		textures[layer] = ImageTexture.create_from_image(images[layer])
-	for layer in age_images:
+	return textures.get(layer)
+
+
+func age_texture(layer: String) -> Texture2D:
+	if not age_textures.has(layer) and age_image(layer) != null:
 		age_textures[layer] = ImageTexture.create_from_image(age_images[layer])
-	for layer in synthetic_images:
+	return age_textures.get(layer)
+
+
+func synthetic_texture(layer: String) -> Texture2D:
+	if not synthetic_textures.has(layer) and synthetic_image(layer) != null:
 		synthetic_textures[layer] = ImageTexture.create_from_image(synthetic_images[layer])
+	return synthetic_textures.get(layer)
+
+
+## Data-age image of a layer, read from disk on first use (null if none).
+func age_image(layer: String) -> Image:
+	if not age_images.has(layer):
+		var f: String = layer_meta(layer).get("age_file", "")
+		age_images[layer] = _load_image(f) if not f.is_empty() and is_loaded else null
+	return age_images[layer]
+
+
+func synthetic_image(layer: String) -> Image:
+	if not synthetic_images.has(layer):
+		var f: String = layer_meta(layer).get("synthetic_file", "")
+		synthetic_images[layer] = _load_image(f) if not f.is_empty() and is_loaded else null
+	return synthetic_images[layer]
 
 
 func unload() -> void:
@@ -133,17 +165,15 @@ func unload() -> void:
 
 ## Value of a layer at Carrington (lon, lat) in degrees; NAN where no data.
 func sample_layer(layer: String, lon_deg: float, lat_deg: float, age := false) -> float:
-	var img: Image = (age_images if age else images).get(layer)
-	if img == null:
-		return NAN
-	var x := clampi(int(fposmod(lon_deg, 360.0) / 360.0 * img.get_width()), 0, img.get_width() - 1)
-	var y := clampi(int((90.0 - lat_deg) / 180.0 * img.get_height()), 0, img.get_height() - 1)
-	return img.get_pixel(x, y).r
+	return _sample(age_image(layer) if age else images.get(layer), lon_deg, lat_deg)
 
 
 ## 1 where the layer was filled by texture synthesis, 0 where observed, NAN if unknown.
 func sample_synthetic(layer: String, lon_deg: float, lat_deg: float) -> float:
-	var img: Image = synthetic_images.get(layer)
+	return _sample(synthetic_image(layer), lon_deg, lat_deg)
+
+
+static func _sample(img: Image, lon_deg: float, lat_deg: float) -> float:
 	if img == null:
 		return NAN
 	var x := clampi(int(fposmod(lon_deg, 360.0) / 360.0 * img.get_width()), 0, img.get_width() - 1)
