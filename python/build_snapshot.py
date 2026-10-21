@@ -42,7 +42,7 @@ def build_one(t: datetime, out_root: Path, cfg: PipelineConfig, stage: P.Stage) 
     import numpy as np
     from sunpy.coordinates import sun
 
-    from sunpipe import euv, export, fetch, fieldlines, grids, magnetogram, pfss_model
+    from sunpipe import euv, export, fetch, fieldlines, grids, holefill, magnetogram, pfss_model
 
     stage(0.0, f"{t:%Y-%m-%d %H:%M}: fetching GONG synoptic magnetogram")
     gong_path = fetch.fetch_gong(t, cfg.cache_dir)
@@ -61,7 +61,13 @@ def build_one(t: datetime, out_root: Path, cfg: PipelineConfig, stage: P.Stage) 
     br_surface = grids.cea_to_car(np.asarray(br_map.data, float), mg.width, mg.height)
     br_source = grids.cea_to_car(pfss_model.source_surface_br(out), mg.width // 2, mg.height // 2)
 
-    composites = euv.build_composite(t, cfg.euv, cfg.cache_dir, report=stage.sub(0.3, 0.95))
+    stage(0.27, "mapping open and closed field")
+    open_map = fieldlines.open_field_map(out)
+
+    composites = euv.build_composite(t, cfg.euv, cfg.cache_dir, report=stage.sub(0.3, 0.93))
+    if cfg.euv.fill_holes:
+        stage(0.94, "filling unobserved regions (texture synthesis)")
+        holefill.fill_composite(composites, open_map, br_surface)
 
     stage(0.96, "writing files")
     meta = {
@@ -82,9 +88,13 @@ def build_one(t: datetime, out_root: Path, cfg: PipelineConfig, stage: P.Stage) 
                 "mu_min": cfg.euv.mu_min,
                 "fill_cadence_days": cfg.euv.fill_cadence_days,
                 "fill_span_days": cfg.euv.fill_span_days,
-                "differential_rotation": cfg.euv.differential_rotation},
+                "differential_rotation": cfg.euv.differential_rotation,
+                "fill_future": cfg.euv.fill_future,
+                "stereo_a": cfg.euv.stereo_a,
+                "holes_filled": cfg.euv.fill_holes},
     }
-    return export.write_snapshot(out_root, t, meta, composites, br_surface, br_source, lines, grid)
+    return export.write_snapshot(out_root, t, meta, composites, br_surface, br_source, lines, grid,
+                                 open_map=open_map)
 
 
 def main(argv=None) -> int:
@@ -98,6 +108,8 @@ def main(argv=None) -> int:
     ap.add_argument("--cache", type=Path, help="download cache directory")
     ap.add_argument("--skip-existing", action="store_true", help="don't rebuild snapshots that exist")
     ap.add_argument("--no-diffrot", action="store_true", help="disable differential rotation of fill images")
+    ap.add_argument("--no-fill", action="store_true", help="leave unobserved regions empty (NaN)")
+    ap.add_argument("--stereo", action="store_true", help="add STEREO-A/EUVI as a second observer")
     ap.add_argument("--rss", type=float, help="source surface radius (R_sun)")
     ap.add_argument("--quick", action="store_true", help="fewer seeds and fill images (for testing)")
     args = ap.parse_args(argv)
@@ -113,6 +125,10 @@ def main(argv=None) -> int:
         cfg.cache_dir = args.cache
     if args.no_diffrot:
         cfg.euv.differential_rotation = False
+    if args.no_fill:
+        cfg.euv.fill_holes = False
+    if args.stereo:
+        cfg.euv.stereo_a = True
     if args.rss:
         cfg.pfss.source_surface_radius = args.rss
     if args.quick:

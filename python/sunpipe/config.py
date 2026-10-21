@@ -22,8 +22,14 @@ class EUVConfig:
     width: int = 1024
     height: int = 512
     # Pixels whose cosine of heliocentric angle mu is below this are treated as
-    # unusable (strong foreshortening / limb effects).
-    mu_min: float = 0.25
+    # unusable. 0.1 (not 0.25) because the centre-to-limb correction and the
+    # mu**3 blend weights keep grazing views from mattering where anything
+    # better exists, while they are the only real data of the near pole
+    # (on 2017-09-06: polar hole 4.0 % of the sphere at 0.25, 1.3 % at 0.1).
+    mu_min: float = 0.1
+    # Fill what no instrument saw (a polar cap) by texture synthesis
+    # (holefill.py); filled pixels are flagged in a mask.
+    fill_holes: bool = True
     # Far side is filled with older images, sampled every `fill_cadence_days`
     # going back `fill_span_days` (one synodic rotation covers everything).
     fill_cadence_days: float = 2.0

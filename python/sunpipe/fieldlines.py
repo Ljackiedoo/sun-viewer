@@ -54,6 +54,28 @@ def make_seeds(br_map, cfg, rss: float):
     return lon, lat, r, kind
 
 
+def open_field_map(output: "pfss.Output", width: int = 360, height: int = 180,
+                   radius: float = 1.01) -> np.ndarray:
+    """
+    Where the field is open, in the texture convention (row 0 = north):
+    +1 / -1 open with outward / inward Br, 0 closed.
+
+    One field line per pixel centre, traced from just above the photosphere
+    (16k lines take ~1.5 s). Open regions are the PFSS coronal holes, where
+    the fast solar wind escapes; they are dark in EUV, which the hole filling
+    (holefill.py) uses as guidance.
+    """
+    from .grids import car_pixel_centres
+    lon, lat = car_pixel_centres(width, height)
+    LON, LAT = np.meshgrid(lon, np.clip(lat, -89.5, 89.5))
+    seeds = SkyCoord(LON.ravel() * u.deg, LAT.ravel() * u.deg, radius * u.R_sun,
+                     frame=output.coordinate_frame)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        flines = PerformanceTracer(step_size=1).trace(seeds, output)
+    return np.array([fl.polarity for fl in flines], dtype=np.int8).reshape(height, width)
+
+
 def trace(output: "pfss.Output", br_map, cfg) -> dict:
     """
     Trace field lines and pack them into flat arrays for export.

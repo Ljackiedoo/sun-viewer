@@ -4,7 +4,7 @@ extends RefCounted
 ## the rendering style can be swapped (e.g. for camera-facing ribbons or tubes)
 ## by replacing this file only.
 
-enum ColorMode { POLARITY, FIELD_STRENGTH, SEED_KIND }
+enum ColorMode { POLARITY, FIELD_STRENGTH, SEED_KIND, ARTISTIC }
 
 const CLOSED_COLOR := Color(0.92, 0.92, 0.88)
 const OPEN_POSITIVE_COLOR := Color(1.0, 0.35, 0.25)    # outward Br at the photosphere

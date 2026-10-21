@@ -13,7 +13,7 @@ var _layer: CanvasLayer
 
 var _yaw := 0.0
 var _pitch := deg_to_rad(10.0)
-var _distance := 2.4
+var _distance := 1.7
 var _pan := Vector3.ZERO
 
 
@@ -23,6 +23,14 @@ func _init(app_: SunViewerApp) -> void:
 
 
 func _ready() -> void:
+	# --camera=yaw,pitch,distance (degrees, degrees, metres) for reproducible figures.
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--camera="):
+			var v := a.trim_prefix("--camera=").split_floats(",")
+			if v.size() == 3:
+				_yaw = deg_to_rad(v[0])
+				_pitch = deg_to_rad(v[1])
+				_distance = v[2]
 	camera = Camera3D.new()
 	camera.near = 0.005
 	camera.fov = 60
@@ -41,7 +49,7 @@ func _ready() -> void:
 func _place_panel() -> void:
 	# Docked at the right edge, scaled down to fit small windows.
 	var vp := get_viewport().get_visible_rect().size
-	var s := minf(1.0, (vp.y - 20.0) / ControlPanel.PANEL_SIZE.y)
+	var s := minf(0.85, (vp.y - 20.0) / ControlPanel.PANEL_SIZE.y)
 	panel.scale = Vector2.ONE * s
 	panel.position = Vector2(vp.x - ControlPanel.PANEL_SIZE.x * s - 10.0, 10.0)
 
@@ -91,6 +99,6 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_R:
 				_yaw = 0.0
 				_pitch = deg_to_rad(10.0)
-				_distance = 2.4
+				_distance = 1.7
 				_pan = Vector3.ZERO
 				app.reset_sun()

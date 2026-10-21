@@ -7,22 +7,40 @@ extends Node3D
 ##   └ Orientation      rotates the Sun so the sub-Earth point (L0, B0) faces +Z
 ##     └ Carrington     axis swap: Carrington (x, y, z) -> Godot (x, -z, y), i.e. solar north = up
 ##       ├ Surface          unit sphere, data texture (sun_surface.gdshader)
+##       ├ Corona           glow shell (corona.gdshader), Explore style
 ##       ├ SourceSurface    sphere of radius rss (source_surface.gdshader)
-##       ├ FieldLines       PFSS lines from the pipeline
+##       ├ CurrentSheet     Br = 0 surface beyond rss (current_sheet.gdshader)
+##       ├ FieldLines, FieldLinesPrev   ribbon meshes (field_ribbon.gdshader), cross-faded
 ##       └ SeedLines        lines traced live from points the user picked
 ##   ├ EarthMarker      arrow towards Earth
 ##   └ InfoLabel
 ##
 ## All data stays in Carrington coordinates; only the two transforms above
 ## know how it is placed in the room.
+##
+## Styles: EXPLORE (presentational: composite palette, glow, corona, glowing
+## ribbons) and SCIENCE (exact colour tables, thin lines, nothing added).
+## Quality: POWERFUL (desktop GPU) and PERFORMANCE (standalone headsets, iGPUs).
+## Changing snapshots cross-fades textures and lines and rotates the Sun
+## smoothly over `transition_time`, so playback looks like a continuous movie.
 
 signal snapshot_shown(snapshot: Snapshot)
+signal settings_changed
+
+enum Style { EXPLORE, SCIENCE }
+enum Quality { POWERFUL, PERFORMANCE }
 
 const SURFACE_SHADER := preload("res://shaders/sun_surface.gdshader")
 const SOURCE_SHADER := preload("res://shaders/source_surface.gdshader")
-const SEED_COLOR := Color(0.3, 1.0, 0.45)
+const RIBBON_SHADER := preload("res://shaders/field_ribbon.gdshader")
+const CORONA_SHADER := preload("res://shaders/corona.gdshader")
+const SHEET_SHADER := preload("res://shaders/current_sheet.gdshader")
+## Pseudo-layer key of the Explore-style composite (304 + 171 A, warm palette).
+const COMPOSITE := "sun"
 const SEED_RADIUS := 1.01
 const MAX_SEED_LINES := 64
+const CORONA_RADIUS := 6.0
+const SHEET_OUTER_RADIUS := 4.0
 
 ## Physical size of 1 R_sun in the room, in metres.
 @export var metres_per_rsun := 0.3:
@@ -31,13 +49,20 @@ const MAX_SEED_LINES := 64
 		scale = Vector3.ONE * v
 
 var snapshot: Snapshot
-var surface_layer := "euv_171"
+var style := Style.EXPLORE
+var quality := Quality.POWERFUL
+var surface_layer := COMPOSITE
 var line_options := FieldLineMesh.Options.new()
 var seed_points := PackedVector3Array()   ## Carrington positions the user seeded from
+var transition_time := 1.2                ## seconds for a snapshot change
 var graticule := false
 var source_opacity := 0.25
 var source_hcs_only := false
-var show_age := false:                   ## tint EUV layers by data age
+var show_corona := true
+var show_current_sheet := true
+var animate := true                       ## pulses along lines, surface shimmer, sheet flow
+var show_synthetic := false               ## hatch regions filled by texture synthesis
+var show_age := false:                    ## tint EUV layers by data age
 	set(v):
 		show_age = v
 		_apply_surface_layer()
@@ -45,22 +70,45 @@ var show_age := false:                   ## tint EUV layers by data age
 var orientation_node: Node3D
 var carrington: Node3D
 var surface: MeshInstance3D
+var corona: MeshInstance3D
 var source_surface: MeshInstance3D
+var current_sheet: MeshInstance3D
 var field_lines: MeshInstance3D
+var field_lines_prev: MeshInstance3D
 var seed_lines: MeshInstance3D
 var rotation_axis: MeshInstance3D
 var earth_marker: Node3D
 var info_label: Label3D
 
+var _prev_snapshot: Snapshot
+var _blend := 1.0                         # 0 -> 1 during a snapshot transition
+var _orient_from := Quaternion.IDENTITY
+var _orient_to := Quaternion.IDENTITY
 var _line_generation := 0
 var _line_tasks: Array[int] = []
 var _surface_mat: ShaderMaterial
 var _source_mat: ShaderMaterial
+var _corona_mat: ShaderMaterial
+var _sheet_mat: ShaderMaterial
+var _ribbon_mat: ShaderMaterial
+var _ribbon_prev_mat: ShaderMaterial
+var _seed_mat: ShaderMaterial
 var _line_mat: StandardMaterial3D
+var _line_fade := 1.0                     # fade-in of the current line mesh
+var _explore_options := FieldLineMesh.Options.new()
+var _science_options := FieldLineMesh.Options.new()
 
 
 func _ready() -> void:
 	scale = Vector3.ONE * metres_per_rsun
+	_explore_options.color_mode = FieldLineMesh.ColorMode.ARTISTIC
+	_explore_options.density = 0.6
+	# The radial lines seeded at the source surface mostly add clutter in Explore.
+	_explore_options.show_seed_kinds = [true, true, false]
+	_science_options.color_mode = FieldLineMesh.ColorMode.POLARITY
+	line_options = _explore_options
+	Colormap.sample("inferno", 0.0)   # warm the CPU colour table before worker threads use it
+
 	orientation_node = Node3D.new()
 	_add(orientation_node, self, "Orientation")
 	carrington = Node3D.new()
@@ -70,54 +118,53 @@ func _ready() -> void:
 	_surface_mat = ShaderMaterial.new()
 	_surface_mat.shader = SURFACE_SHADER
 	_surface_mat.set_shader_parameter("age_colormap", Colormap.texture("viridis"))
-	Colormap.sample("inferno", 0.0)   # warm the CPU colour table before worker threads use it
-	surface = MeshInstance3D.new()
-	_add(surface, carrington, "Surface")
-	surface.mesh = _sphere(1.0, 192, 96)
-	surface.material_override = _surface_mat
+	surface = _mesh_instance("Surface", _sphere(1.0, 192, 96), _surface_mat)
+
+	_corona_mat = ShaderMaterial.new()
+	_corona_mat.shader = CORONA_SHADER
+	_corona_mat.render_priority = -1
+	corona = _mesh_instance("Corona", _sphere(CORONA_RADIUS, 64, 32), _corona_mat)
 
 	_source_mat = ShaderMaterial.new()
 	_source_mat.shader = SOURCE_SHADER
 	_source_mat.render_priority = 1
 	_source_mat.set_shader_parameter("colormap", Colormap.texture("RdBu_r"))
-	source_surface = MeshInstance3D.new()
-	_add(source_surface, carrington, "SourceSurface")
-	source_surface.mesh = _sphere(1.0, 128, 64)
-	source_surface.material_override = _source_mat
-	source_surface.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	source_surface = _mesh_instance("SourceSurface", _sphere(1.0, 128, 64), _source_mat)
 	source_surface.visible = false
+
+	_sheet_mat = ShaderMaterial.new()
+	_sheet_mat.shader = SHEET_SHADER
+	current_sheet = _mesh_instance("CurrentSheet", null, _sheet_mat)
+
+	_ribbon_mat = _new_ribbon_material()
+	_ribbon_prev_mat = _new_ribbon_material()
+	_seed_mat = _new_ribbon_material()
+	field_lines = _mesh_instance("FieldLines", null, _ribbon_mat)
+	field_lines_prev = _mesh_instance("FieldLinesPrev", null, _ribbon_prev_mat)
+	seed_lines = _mesh_instance("SeedLines", null, _seed_mat)
 
 	_line_mat = StandardMaterial3D.new()
 	_line_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_line_mat.vertex_color_use_as_albedo = true
 	_line_mat.vertex_color_is_srgb = true
-	# Lines are 1 px wide; in the opaque pass Forward+'s depth pre-pass and the
-	# colour pass rasterise them slightly differently, which leaves gaps. Drawing
-	# them in the transparent pass (no pre-pass) keeps them continuous.
+	# 1-px lines lose fragments to Forward+'s depth pre-pass in the opaque pass;
+	# the transparent pass has no pre-pass.
 	_line_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_line_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_ALWAYS
-	field_lines = MeshInstance3D.new()
-	_add(field_lines, carrington, "FieldLines")
-	field_lines.material_override = _line_mat
-	seed_lines = MeshInstance3D.new()
-	_add(seed_lines, carrington, "SeedLines")
-	seed_lines.material_override = _line_mat
-
-	rotation_axis = MeshInstance3D.new()
-	_add(rotation_axis, carrington, "RotationAxis")
 	var axis: Array[PackedVector3Array] = [PackedVector3Array([Vector3(0, 0, -1.35), Vector3(0, 0, 1.35)])]
-	rotation_axis.mesh = FieldLineMesh.build_simple(axis, Color(0.6, 0.85, 1.0))
-	rotation_axis.material_override = _line_mat
+	rotation_axis = _mesh_instance("RotationAxis", FieldLineMesh.build_simple(axis, Color(0.6, 0.85, 1.0)), _line_mat)
 	rotation_axis.visible = false
 
 	_build_earth_marker()
 	info_label = Label3D.new()
 	_add(info_label, self, "InfoLabel")
 	info_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	info_label.pixel_size = 0.0012 / metres_per_rsun
+	info_label.pixel_size = 0.0010 / metres_per_rsun
 	info_label.font_size = 40
 	info_label.outline_size = 8
-	info_label.position = Vector3(0, 1.35, 0)
+	info_label.modulate = Color(1, 1, 1, 0.8)
+	info_label.position = Vector3(0, 1.45, 0)
+	_apply_style()
 
 
 # ------------------------------------------------------------------ snapshot
@@ -125,55 +172,84 @@ func _ready() -> void:
 func show_snapshot(s: Snapshot) -> void:
 	if s == null or not s.is_loaded:
 		return
+	var animate_change := snapshot != null and snapshot != s and transition_time > 0.0
+	_prev_snapshot = snapshot if animate_change else null
 	snapshot = s
 	var ev := s.earth_view()
 	# Bring Carrington longitude L0 to +Z (Earth), then tilt by B0 so the
 	# solar north pole leans towards Earth when B0 > 0, as seen from Earth.
-	orientation_node.basis = Basis(Vector3.RIGHT, deg_to_rad(ev.y)) * Basis(Vector3.UP, deg_to_rad(-90.0 - ev.x))
+	var target := Basis(Vector3.RIGHT, deg_to_rad(ev.y)) * Basis(Vector3.UP, deg_to_rad(-90.0 - ev.x))
+	_orient_from = orientation_node.basis.get_rotation_quaternion()
+	_orient_to = target.get_rotation_quaternion()
+	_blend = 0.0 if animate_change else 1.0
+	if not animate_change:
+		orientation_node.basis = target
 	source_surface.scale = Vector3.ONE * s.source_surface_radius()
-	if not s.textures.has(surface_layer):
-		surface_layer = "euv_171" if s.textures.has("euv_171") else s.textures.keys()[0]
+	if surface_layer != COMPOSITE and not s.textures.has(surface_layer):
+		surface_layer = COMPOSITE if style == Style.EXPLORE else "euv_171"
 	_apply_surface_layer()
 	_apply_source_surface()
-	rebuild_field_lines()
+	_apply_corona()
+	rebuild_field_lines(animate_change)
 	_retrace_seeds()
 	info_label.text = s.label()
 	snapshot_shown.emit(s)
 
 
-## Layers that can be shown on the photosphere, as [key, display name].
-func surface_layers() -> Array:
-	var out := []
+## Surface layer keys available now (the composite only in Explore style).
+func surface_layers() -> Array[String]:
+	var out: Array[String] = []
 	if snapshot == null:
 		return out
+	if style == Style.EXPLORE and snapshot.textures.has("euv_304") and snapshot.textures.has("euv_171"):
+		out.append(COMPOSITE)
 	for key in snapshot.layer_names():
-		var meta := snapshot.layer_meta(key)
-		match meta.get("kind"):
-			"euv":
-				out.append([key, "AIA %d Å" % int(meta["wavelength_angstrom"])])
-			"magnetogram":
-				out.append([key, "Magnetogram Br"])
+		if snapshot.layer_meta(key).get("kind") in ["euv", "magnetogram"]:
+			out.append(key)
 	return out
 
 
 func set_surface_layer(key: String) -> void:
 	surface_layer = key
-	_apply_surface_layer()
+	_apply_surface_layer(false)
+	settings_changed.emit()
 
 
-func _apply_surface_layer() -> void:
-	if snapshot == null or not snapshot.textures.has(surface_layer):
+func _apply_surface_layer(keep_transition := true) -> void:
+	if snapshot == null:
 		return
-	var meta := snapshot.layer_meta(surface_layer)
-	var scale_mode: int = {"log": 0, "linear_symmetric": 1}.get(meta.get("scale"), 2)
+	var m := _surface_mat
+	var layer := surface_layer
+	var composite := layer == COMPOSITE
+	if composite:
+		layer = "euv_304"
+	if not snapshot.textures.has(layer):
+		return
+	var meta := snapshot.layer_meta(layer)
 	var r: Array = meta["display_range"]
-	_surface_mat.set_shader_parameter("data_tex", snapshot.textures[surface_layer])
-	_surface_mat.set_shader_parameter("age_tex", snapshot.age_textures.get(surface_layer))
-	_surface_mat.set_shader_parameter("colormap", Colormap.texture(meta["colormap"]))
-	_surface_mat.set_shader_parameter("scale_mode", scale_mode)
-	_surface_mat.set_shader_parameter("display_range", Vector2(r[0], r[1]))
-	# Age only exists for EUV composites.
-	_surface_mat.set_shader_parameter("show_age", show_age and snapshot.age_textures.has(surface_layer))
+	m.set_shader_parameter("data_tex", snapshot.textures[layer])
+	m.set_shader_parameter("scale_mode", {"log": 0, "linear_symmetric": 1}.get(meta.get("scale"), 2))
+	m.set_shader_parameter("display_range", Vector2(r[0], r[1]))
+	m.set_shader_parameter("use_composite", composite)
+	if composite:
+		var r2: Array = snapshot.layer_meta("euv_171")["display_range"]
+		m.set_shader_parameter("comp_tex", snapshot.textures["euv_171"])
+		m.set_shader_parameter("comp_range", Vector2(r2[0], r2[1]))
+		m.set_shader_parameter("colormap", _warm_palette())
+	else:
+		m.set_shader_parameter("colormap", Colormap.texture(meta["colormap"]))
+	# Previous snapshot for the cross-fade (same layer).
+	var prev := _prev_snapshot if keep_transition and _blend < 1.0 else null
+	if prev != null and not (prev.textures.has(layer) and (not composite or prev.textures.has("euv_171"))):
+		prev = null
+	m.set_shader_parameter("data_prev", prev.textures[layer] if prev != null else snapshot.textures[layer])
+	if composite:
+		m.set_shader_parameter("comp_prev", prev.textures["euv_171"] if prev != null else snapshot.textures["euv_171"])
+	m.set_shader_parameter("blend", _blend if prev != null else 1.0)
+	m.set_shader_parameter("age_tex", snapshot.age_textures.get(layer))
+	m.set_shader_parameter("show_age", show_age and snapshot.age_textures.has(layer))
+	m.set_shader_parameter("synth_tex", snapshot.synthetic_textures.get(layer))
+	m.set_shader_parameter("show_synthetic", show_synthetic and snapshot.synthetic_textures.has(layer))
 
 
 func _apply_source_surface() -> void:
@@ -184,12 +260,93 @@ func _apply_source_surface() -> void:
 	_source_mat.set_shader_parameter("br_max", absf(r[1]))
 
 
-# ------------------------------------------------------------------ toggles
+func _apply_corona() -> void:
+	if snapshot == null:
+		return
+	if snapshot.textures.has("open_field"):
+		_corona_mat.set_shader_parameter("open_tex", snapshot.textures["open_field"])
+	if snapshot.textures.has("br_source_surface"):
+		_corona_mat.set_shader_parameter("br_ss_tex", snapshot.textures["br_source_surface"])
+		var r: Array = snapshot.layer_meta("br_source_surface")["display_range"]
+		_corona_mat.set_shader_parameter("br_ss_max", absf(r[1]))
+
+
+# ------------------------------------------------------------------ style & quality
+
+func set_style(s: Style) -> void:
+	style = s
+	line_options = _explore_options if s == Style.EXPLORE else _science_options
+	if s == Style.SCIENCE and surface_layer == COMPOSITE:
+		surface_layer = "euv_171"
+	elif s == Style.EXPLORE and surface_layer == "euv_171":
+		surface_layer = COMPOSITE
+	_apply_style()
+	_apply_surface_layer(false)
+	rebuild_field_lines()
+	_retrace_seeds()
+	settings_changed.emit()
+
+
+func set_quality(q: Quality) -> void:
+	quality = q
+	surface.mesh = _sphere(1.0, 192, 96) if q == Quality.POWERFUL else _sphere(1.0, 96, 48)
+	_explore_options.density = 0.6 if q == Quality.POWERFUL else 0.3
+	_apply_style()
+	rebuild_field_lines()
+	settings_changed.emit()
+
+
+func _apply_style() -> void:
+	var explore := style == Style.EXPLORE
+	var powerful := quality == Quality.POWERFUL
+	var m := _surface_mat
+	m.set_shader_parameter("explore", explore)
+	m.set_shader_parameter("relief", 0.6 if powerful else 0.0)
+	m.set_shader_parameter("shimmer", 0.06 if (powerful and animate) else 0.0)
+	m.set_shader_parameter("hdr_gain", 2.2)
+	m.set_shader_parameter("rim_strength", 1.4 if explore else 0.0)
+	corona.visible = explore and show_corona
+	current_sheet.visible = show_current_sheet
+	_sheet_mat.set_shader_parameter("animate", animate)
+	_sheet_mat.set_shader_parameter("intensity", 0.25 if explore else 0.2)
+	info_label.visible = not explore     # the panel shows the date in Explore
+	for mat in [_ribbon_mat, _ribbon_prev_mat, _seed_mat]:
+		mat.set_shader_parameter("width", 0.011 if explore else 0.0035)
+		mat.set_shader_parameter("core_sharpness", 16.0 if explore else 4.0)
+		mat.set_shader_parameter("intensity", 0.7 if explore else 1.0)
+		mat.set_shader_parameter("pulse_strength", 1.2 if (explore and animate) else 0.0)
+	_seed_mat.set_shader_parameter("intensity", 1.6 if explore else 1.2)
+
+
+func set_animate(on: bool) -> void:
+	animate = on
+	_apply_style()
+	settings_changed.emit()
+
+
+func set_corona(on: bool) -> void:
+	show_corona = on
+	_apply_style()
+	settings_changed.emit()
+
+
+func set_current_sheet(on: bool) -> void:
+	show_current_sheet = on
+	_apply_style()
+	settings_changed.emit()
+
+
+func set_show_synthetic(on: bool) -> void:
+	show_synthetic = on
+	_apply_surface_layer(false)
+	settings_changed.emit()
+
 
 func set_graticule(on: bool) -> void:
 	graticule = on
 	_surface_mat.set_shader_parameter("show_graticule", on)
 	rotation_axis.visible = on
+	settings_changed.emit()
 
 
 func set_source_surface(on: bool, opacity: float, hcs_only: bool) -> void:
@@ -198,39 +355,76 @@ func set_source_surface(on: bool, opacity: float, hcs_only: bool) -> void:
 	source_hcs_only = hcs_only
 	_source_mat.set_shader_parameter("opacity", opacity)
 	_source_mat.set_shader_parameter("hcs_only", hcs_only)
+	settings_changed.emit()
 
 
 func set_earth_marker(on: bool) -> void:
 	earth_marker.visible = on
+	settings_changed.emit()
 
 
-## Rebuilds the PFSS line mesh on a worker thread (a full snapshot has a few
-## hundred thousand vertices; building them on the main thread would stutter in VR).
+# ------------------------------------------------------------------ field lines
+
+## Rebuilds the PFSS ribbons (and the current sheet) on a worker thread: a full
+## snapshot has a few hundred thousand vertices, too slow for the main thread in
+## VR. With `crossfade`, the old ribbons fade out while the new ones fade in.
 ## Results from superseded requests are dropped.
-func rebuild_field_lines() -> void:
+func rebuild_field_lines(crossfade := false) -> void:
 	_line_generation += 1
 	if snapshot == null:
 		field_lines.mesh = null
 		return
 	var gen := _line_generation
 	var lines := snapshot.lines
+	var grid := snapshot.grid
 	var opt := line_options.copy()
+	var br_ss: Image = snapshot.images.get("br_source_surface")
+	var rss := snapshot.source_surface_radius()
 	_line_tasks.append(WorkerThreadPool.add_task(func() -> void:
-		var arrays := FieldLineMesh.build_arrays(lines, opt)
-		_on_lines_built.call_deferred(gen, arrays)))
+		var ribbons := RibbonMesh.build_arrays(lines, opt, grid)
+		var sheet := CurrentSheetMesh.build_arrays(br_ss, rss, SHEET_OUTER_RADIUS)
+		_on_lines_built.call_deferred(gen, ribbons, sheet, crossfade)))
 
 
-func _on_lines_built(gen: int, arrays: Array) -> void:
-	if gen == _line_generation:
-		field_lines.mesh = FieldLineMesh.mesh_from_arrays(arrays)
+func _on_lines_built(gen: int, ribbons: Array, sheet: Array, crossfade: bool) -> void:
+	if gen != _line_generation:
+		return
+	if crossfade and field_lines.mesh != null:
+		field_lines_prev.mesh = field_lines.mesh
+		field_lines_prev.visible = true
+		_line_fade = 0.0
+	else:
+		field_lines_prev.mesh = null
+		_line_fade = 1.0
+	field_lines.mesh = RibbonMesh.mesh_from_arrays(ribbons)
+	current_sheet.mesh = CurrentSheetMesh.mesh_from_arrays(sheet)
+	_update_fades()
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	# Worker tasks must be waited on once finished to release them.
 	for i in range(_line_tasks.size() - 1, -1, -1):
 		if WorkerThreadPool.is_task_completed(_line_tasks[i]):
 			WorkerThreadPool.wait_for_task_completion(_line_tasks[i])
 			_line_tasks.remove_at(i)
+	var step := delta / maxf(transition_time, 1e-3)
+	if _blend < 1.0:
+		_blend = minf(_blend + step, 1.0)
+		var e := smoothstep(0.0, 1.0, _blend)
+		orientation_node.basis = Basis(_orient_from.slerp(_orient_to, e))
+		_surface_mat.set_shader_parameter("blend", e)
+		if _blend >= 1.0:
+			_prev_snapshot = null
+	if _line_fade < 1.0:
+		_line_fade = minf(_line_fade + step, 1.0)
+		_update_fades()
+
+
+func _update_fades() -> void:
+	var e := smoothstep(0.0, 1.0, _line_fade)
+	_ribbon_mat.set_shader_parameter("fade", e)
+	_ribbon_prev_mat.set_shader_parameter("fade", 1.0 - e)
+	field_lines_prev.visible = _line_fade < 1.0 and field_lines_prev.mesh != null
 
 
 # ------------------------------------------------------------------ picking & seeding
@@ -259,23 +453,21 @@ func pick(origin: Vector3, direction: Vector3) -> Dictionary:
 	}
 
 
-## Human-readable data values under a picked point.
-func describe(hit: Dictionary) -> String:
+## Data values under a picked point: {lon, lat, br, layer, value, age, synthetic}.
+func probe(hit: Dictionary) -> Dictionary:
 	if hit.is_empty() or snapshot == null:
-		return ""
+		return {}
 	var lon: float = hit["lon"]
 	var lat: float = hit["lat"]
-	var txt := "Carrington lon %.1f°  lat %+.1f°" % [lon, lat]
-	var br := snapshot.sample_layer("br_surface", lon, lat)
-	if not is_nan(br):
-		txt += "\nBr = %+.1f G" % br
-	var meta := snapshot.layer_meta(surface_layer)
-	if meta.get("kind") == "euv":
-		var v := snapshot.sample_layer(surface_layer, lon, lat)
-		var age := snapshot.sample_layer(surface_layer, lon, lat, true)
-		txt += "\n%d Å: %s" % [int(meta["wavelength_angstrom"]),
-				"no data" if is_nan(v) else "%.0f DN/s (%.1f d old)" % [v, age]]
-	return txt
+	var layer := "euv_171" if surface_layer == COMPOSITE else surface_layer
+	return {
+		"lon": lon, "lat": lat, "layer": layer,
+		"br": snapshot.sample_layer("br_surface", lon, lat),
+		"open": snapshot.sample_layer("open_field", lon, lat),
+		"value": snapshot.sample_layer(layer, lon, lat),
+		"age": snapshot.sample_layer(layer, lon, lat, true),
+		"synthetic": snapshot.sample_synthetic(layer, lon, lat),
+	}
 
 
 ## Trace a field line from a point on (or above) the photosphere.
@@ -294,49 +486,107 @@ func clear_seeds() -> void:
 ## Seeds are fixed in Carrington coordinates, so stepping through time shows
 ## how the field line from the same footpoint evolves.
 func _retrace_seeds() -> void:
-	var polylines: Array[PackedVector3Array] = []
-	if snapshot != null and snapshot.grid != null:
-		for p in seed_points:
-			polylines.append(snapshot.grid.trace(p))
-	seed_lines.mesh = FieldLineMesh.build_simple(polylines, SEED_COLOR)
+	if snapshot == null or snapshot.grid == null or seed_points.is_empty():
+		seed_lines.mesh = null
+		return
+	var fls := FieldLineSet.new()
+	fls.offsets.append(0)
+	for p in seed_points:
+		var line := snapshot.grid.trace(p)
+		for q in line:
+			fls.points.append(q)
+			fls.bmag.append(snapshot.grid.sample(q).length())
+		fls.offsets.append(fls.points.size())
+		fls.polarity.append(1 if absf(line[0].length() - line[-1].length()) > 0.1 else 0)
+		fls.seed_kind.append(0)
+	fls.bmag_range = snapshot.lines.bmag_range
+	var opt := FieldLineMesh.Options.new()
+	opt.color_mode = FieldLineMesh.ColorMode.SEED_KIND
+	var arrays := RibbonMesh.build_arrays(fls, opt, snapshot.grid, _seed_color())
+	seed_lines.mesh = RibbonMesh.mesh_from_arrays(arrays)
+
+
+func _seed_color() -> Color:
+	return Color(0.45, 0.95, 1.0) if style == Style.EXPLORE else Color(0.3, 1.0, 0.45)
 
 
 # ------------------------------------------------------------------ helpers
 
+## The colour scale a surface layer is shown with (for legends and swatches).
+func palette_texture(key: String) -> Texture2D:
+	if key == COMPOSITE:
+		return _warm_palette()
+	var cmap := "gray"
+	if snapshot != null and snapshot.layer_meta(key).has("colormap"):
+		cmap = snapshot.layer_meta(key)["colormap"]
+	return Colormap.texture(cmap)
+
+
+## Warm "artist's view" palette: deep red shadows, orange, gold, white-hot.
+func _warm_palette() -> Texture2D:
+	if _warm == null:
+		var g := Gradient.new()
+		g.offsets = PackedFloat32Array([0.0, 0.25, 0.55, 0.8, 1.0])
+		g.colors = PackedColorArray([Color(0.05, 0.0, 0.0), Color(0.45, 0.06, 0.0),
+				Color(0.95, 0.38, 0.05), Color(1.0, 0.72, 0.28), Color(1.0, 0.96, 0.85)])
+		_warm = GradientTexture1D.new()
+		_warm.gradient = g
+		_warm.width = 256
+	return _warm
+
+var _warm: GradientTexture1D
+
+
+func _new_ribbon_material() -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = RIBBON_SHADER
+	return m
+
+
+func _mesh_instance(node_name: String, mesh: Mesh, material: Material) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.material_override = material
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_add(mi, carrington, node_name)
+	return mi
+
+
 func _build_earth_marker() -> void:
 	earth_marker = Node3D.new()
 	_add(earth_marker, self, "EarthMarker")
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = Color(0.4, 0.7, 1.0, 0.7)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	var shaft := MeshInstance3D.new()
 	var cyl := CylinderMesh.new()
-	cyl.top_radius = 0.015
-	cyl.bottom_radius = 0.015
+	cyl.top_radius = 0.01
+	cyl.bottom_radius = 0.01
 	cyl.height = 0.6
 	shaft.mesh = cyl
 	shaft.rotation = Vector3(PI / 2, 0, 0)
 	shaft.position = Vector3(0, 0, 2.9)
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.albedo_color = Color(0.4, 0.7, 1.0)
 	shaft.material_override = mat
 	earth_marker.add_child(shaft)
 	var tip := MeshInstance3D.new()
 	var cone := CylinderMesh.new()
 	cone.top_radius = 0.0
-	cone.bottom_radius = 0.06
-	cone.height = 0.18
+	cone.bottom_radius = 0.045
+	cone.height = 0.14
 	tip.mesh = cone
 	tip.rotation = Vector3(PI / 2, 0, 0)
-	tip.position = Vector3(0, 0, 3.29)
+	tip.position = Vector3(0, 0, 3.27)
 	tip.material_override = mat
 	earth_marker.add_child(tip)
 	var label := Label3D.new()
-	label.text = "to Earth (215 R☉)"
+	label.text = "towards Earth"
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	label.pixel_size = 0.0006 / metres_per_rsun
+	label.pixel_size = 0.0005 / metres_per_rsun
 	label.font_size = 32
 	label.outline_size = 6
-	label.modulate = Color(0.6, 0.8, 1.0)
-	label.position = Vector3(0, 0.15, 3.4)
+	label.modulate = Color(0.6, 0.8, 1.0, 0.8)
+	label.position = Vector3(0, 0.12, 3.35)
 	earth_marker.add_child(label)
 
 

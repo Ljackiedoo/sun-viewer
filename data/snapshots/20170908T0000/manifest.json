@@ -30,10 +30,13 @@
   },
   "euv": {
     "source": "JSOC AIA synoptic (level 1.5, 1024^2)",
-    "mu_min": 0.25,
+    "mu_min": 0.1,
     "fill_cadence_days": 2.0,
     "fill_span_days": 26.0,
-    "differential_rotation": true
+    "differential_rotation": true,
+    "fill_future": true,
+    "stereo_a": false,
+    "holes_filled": true
   },
   "layers": {
     "euv_171": {
@@ -44,102 +47,150 @@
       "unit": "DN/s",
       "scale": "log",
       "display_range": [
-        36.944740295410156,
-        1050.1912841796875
+        35.100494384765625,
+        680.8692626953125
       ],
       "colormap": "sdoaia171",
       "sources": [
         {
+          "instrument": "AIA",
           "file": "AIA20170908_0000_0171.fits",
           "time": "2017-09-08T00:00:09.350",
           "age_days": -0.0,
-          "coverage": 0.3144
+          "coverage": 0.427,
+          "gain": 1.0
         },
         {
+          "instrument": "AIA",
           "file": "AIA20170907_0000_0171.fits",
           "time": "2017-09-07T00:00:09.350",
           "age_days": 1.0,
-          "coverage": 0.0279
+          "coverage": 0.427,
+          "gain": 1.012
         },
         {
+          "instrument": "AIA",
+          "file": "AIA20170909_0000_0171.fits",
+          "time": "2017-09-09T00:00:09.350",
+          "age_days": -1.0,
+          "coverage": 0.427,
+          "gain": 0.9887
+        },
+        {
+          "instrument": "AIA",
           "file": "AIA20170905_0000_0171.fits",
           "time": "2017-09-05T00:00:09.340",
           "age_days": 3.0,
-          "coverage": 0.0558
+          "coverage": 0.427,
+          "gain": 1.0277
         },
         {
+          "instrument": "AIA",
+          "file": "AIA20170911_0000_0171.fits",
+          "time": "2017-09-11T00:00:09.350",
+          "age_days": -3.0,
+          "coverage": 0.427,
+          "gain": 0.9624
+        },
+        {
+          "instrument": "AIA",
           "file": "AIA20170903_0000_0171.fits",
           "time": "2017-09-03T00:00:09.350",
           "age_days": 5.0,
-          "coverage": 0.0558
+          "coverage": 0.4269,
+          "gain": 1.0227
         },
         {
+          "instrument": "AIA",
+          "file": "AIA20170913_0000_0171.fits",
+          "time": "2017-09-13T00:00:09.350",
+          "age_days": -5.0,
+          "coverage": 0.4269,
+          "gain": 0.9621
+        },
+        {
+          "instrument": "AIA",
           "file": "AIA20170901_0000_0171.fits",
           "time": "2017-09-01T00:00:09.350",
           "age_days": 7.0,
-          "coverage": 0.0558
+          "coverage": 0.4268,
+          "gain": 1.0209
         },
         {
+          "instrument": "AIA",
+          "file": "AIA20170915_0000_0171.fits",
+          "time": "2017-09-15T00:00:09.350",
+          "age_days": -7.0,
+          "coverage": 0.4268,
+          "gain": 0.9274
+        },
+        {
+          "instrument": "AIA",
           "file": "AIA20170830_0000_0171.fits",
           "time": "2017-08-30T00:00:09.340",
           "age_days": 9.0,
-          "coverage": 0.0557
+          "coverage": 0.4267,
+          "gain": 1.0497
         },
         {
+          "instrument": "AIA",
+          "file": "AIA20170917_0000_0171.fits",
+          "time": "2017-09-17T00:00:09.350",
+          "age_days": -9.0,
+          "coverage": 0.4267,
+          "gain": 0.969
+        },
+        {
+          "instrument": "AIA",
           "file": "AIA20170828_0000_0171.fits",
           "time": "2017-08-28T00:00:09.350",
           "age_days": 11.0,
-          "coverage": 0.0558
+          "coverage": 0.4265,
+          "gain": 1.0421
         },
         {
+          "instrument": "AIA",
+          "file": "AIA20170919_0000_0171.fits",
+          "time": "2017-09-19T00:00:09.350",
+          "age_days": -11.0,
+          "coverage": 0.4266,
+          "gain": 0.9966
+        },
+        {
+          "instrument": "AIA",
           "file": "AIA20170826_0000_0171.fits",
           "time": "2017-08-26T00:00:09.340",
           "age_days": 13.0,
-          "coverage": 0.0559
+          "coverage": 0.4263,
+          "gain": 1.0518
         },
         {
+          "instrument": "AIA",
+          "file": "AIA20170921_0000_0171.fits",
+          "time": "2017-09-21T00:00:09.350",
+          "age_days": -13.0,
+          "coverage": 0.4264,
+          "gain": 0.9635
+        },
+        {
+          "instrument": "AIA",
           "file": "AIA20170824_0000_0171.fits",
           "time": "2017-08-24T00:00:09.350",
           "age_days": 15.0,
-          "coverage": 0.0558
+          "coverage": 0.4261,
+          "gain": 1.0818
         },
         {
-          "file": "AIA20170822_0000_0171.fits",
-          "time": "2017-08-22T00:00:09.350",
-          "age_days": 17.0,
-          "coverage": 0.0428
-        },
-        {
-          "file": "AIA20170820_0000_0171.fits",
-          "time": "2017-08-20T00:00:09.350",
-          "age_days": 19.0,
-          "coverage": 0.0231
-        },
-        {
-          "file": "AIA20170818_0000_0171.fits",
-          "time": "2017-08-18T00:00:09.350",
-          "age_days": 21.0,
-          "coverage": 0.0149
-        },
-        {
-          "file": "AIA20170816_0000_0171.fits",
-          "time": "2017-08-16T00:00:09.350",
-          "age_days": 23.0,
-          "coverage": 0.0098
-        },
-        {
-          "file": "AIA20170814_0000_0171.fits",
-          "time": "2017-08-14T00:00:09.350",
-          "age_days": 25.0,
-          "coverage": 0.0063
-        },
-        {
-          "file": "AIA20170812_0000_0171.fits",
-          "time": "2017-08-12T00:00:09.340",
-          "age_days": 27.0,
-          "coverage": 0.0039
+          "instrument": "AIA",
+          "file": "AIA20170923_0000_0171.fits",
+          "time": "2017-09-23T00:00:09.350",
+          "age_days": -15.0,
+          "coverage": 0.4262,
+          "gain": 0.9391
         }
-      ]
+      ],
+      "synthetic_file": "euv_171_synthetic.npy",
+      "synthetic_fraction": 0.01302
     },
     "euv_193": {
       "kind": "euv",
@@ -149,102 +200,150 @@
       "unit": "DN/s",
       "scale": "log",
       "display_range": [
-        17.254785537719727,
-        1478.19775390625
+        24.25731658935547,
+        1455.5181884765625
       ],
       "colormap": "sdoaia193",
       "sources": [
         {
+          "instrument": "AIA",
           "file": "AIA20170908_0000_0193.fits",
           "time": "2017-09-08T00:00:07.250",
           "age_days": -0.0,
-          "coverage": 0.3144
+          "coverage": 0.427,
+          "gain": 1.0
         },
         {
+          "instrument": "AIA",
           "file": "AIA20170907_0000_0193.fits",
           "time": "2017-09-07T00:00:05.230",
           "age_days": 1.0,
-          "coverage": 0.0279
+          "coverage": 0.427,
+          "gain": 1.0285
         },
         {
+          "instrument": "AIA",
+          "file": "AIA20170909_0000_0193.fits",
+          "time": "2017-09-09T00:00:07.070",
+          "age_days": -1.0,
+          "coverage": 0.427,
+          "gain": 1.0147
+        },
+        {
+          "instrument": "AIA",
           "file": "AIA20170905_0000_0193.fits",
           "time": "2017-09-05T00:00:05.220",
           "age_days": 3.0,
-          "coverage": 0.0558
+          "coverage": 0.427,
+          "gain": 1.0208
         },
         {
+          "instrument": "AIA",
+          "file": "AIA20170911_0000_0193.fits",
+          "time": "2017-09-11T00:00:04.840",
+          "age_days": -3.0,
+          "coverage": 0.427,
+          "gain": 1.0144
+        },
+        {
+          "instrument": "AIA",
           "file": "AIA20170903_0000_0193.fits",
           "time": "2017-09-03T00:00:04.850",
           "age_days": 5.0,
-          "coverage": 0.0558
+          "coverage": 0.4269,
+          "gain": 0.9471
         },
         {
+          "instrument": "AIA",
+          "file": "AIA20170913_0000_0193.fits",
+          "time": "2017-09-13T00:00:04.850",
+          "age_days": -5.0,
+          "coverage": 0.4269,
+          "gain": 1.048
+        },
+        {
+          "instrument": "AIA",
           "file": "AIA20170901_0000_0193.fits",
           "time": "2017-09-01T00:00:04.840",
           "age_days": 7.0,
-          "coverage": 0.0558
+          "coverage": 0.4268,
+          "gain": 1.0052
         },
         {
+          "instrument": "AIA",
+          "file": "AIA20170915_0000_0193.fits",
+          "time": "2017-09-15T00:00:04.840",
+          "age_days": -7.0,
+          "coverage": 0.4268,
+          "gain": 1.0566
+        },
+        {
+          "instrument": "AIA",
           "file": "AIA20170830_0000_0193.fits",
           "time": "2017-08-30T00:00:04.830",
           "age_days": 9.0,
-          "coverage": 0.0557
+          "coverage": 0.4267,
+          "gain": 1.0587
         },
         {
+          "instrument": "AIA",
+          "file": "AIA20170917_0000_0193.fits",
+          "time": "2017-09-17T00:00:04.840",
+          "age_days": -9.0,
+          "coverage": 0.4267,
+          "gain": 1.0771
+        },
+        {
+          "instrument": "AIA",
           "file": "AIA20170828_0000_0193.fits",
           "time": "2017-08-28T00:00:04.840",
           "age_days": 11.0,
-          "coverage": 0.0558
+          "coverage": 0.4265,
+          "gain": 1.0427
         },
         {
+          "instrument": "AIA",
+          "file": "AIA20170919_0000_0193.fits",
+          "time": "2017-09-19T00:00:04.850",
+          "age_days": -11.0,
+          "coverage": 0.4266,
+          "gain": 1.0928
+        },
+        {
+          "instrument": "AIA",
           "file": "AIA20170826_0000_0193.fits",
           "time": "2017-08-26T00:00:04.840",
           "age_days": 13.0,
-          "coverage": 0.0559
+          "coverage": 0.4263,
+          "gain": 1.0481
         },
         {
+          "instrument": "AIA",
+          "file": "AIA20170921_0000_0193.fits",
+          "time": "2017-09-21T00:00:04.840",
+          "age_days": -13.0,
+          "coverage": 0.4264,
+          "gain": 1.0783
+        },
+        {
+          "instrument": "AIA",
           "file": "AIA20170824_0000_0193.fits",
           "time": "2017-08-24T00:00:04.840",
           "age_days": 15.0,
-          "coverage": 0.0558
+          "coverage": 0.4261,
+          "gain": 1.0563
         },
         {
-          "file": "AIA20170822_0000_0193.fits",
-          "time": "2017-08-22T00:00:04.840",
-          "age_days": 17.0,
-          "coverage": 0.0428
-        },
-        {
-          "file": "AIA20170820_0000_0193.fits",
-          "time": "2017-08-20T00:00:04.840",
-          "age_days": 19.0,
-          "coverage": 0.0231
-        },
-        {
-          "file": "AIA20170818_0000_0193.fits",
-          "time": "2017-08-18T00:00:04.840",
-          "age_days": 21.0,
-          "coverage": 0.0149
-        },
-        {
-          "file": "AIA20170816_0000_0193.fits",
-          "time": "2017-08-16T00:00:04.840",
-          "age_days": 23.0,
-          "coverage": 0.0098
-        },
-        {
-          "file": "AIA20170814_0000_0193.fits",
-          "time": "2017-08-14T00:00:04.840",
-          "age_days": 25.0,
-          "coverage": 0.0063
-        },
-        {
-          "file": "AIA20170812_0000_0193.fits",
-          "time": "2017-08-12T00:00:04.830",
-          "age_days": 27.0,
-          "coverage": 0.0039
+          "instrument": "AIA",
+          "file": "AIA20170923_0000_0193.fits",
+          "time": "2017-09-23T00:00:04.840",
+          "age_days": -15.0,
+          "coverage": 0.4262,
+          "gain": 1.0379
         }
-      ]
+      ],
+      "synthetic_file": "euv_193_synthetic.npy",
+      "synthetic_fraction": 0.01302
     },
     "euv_304": {
       "kind": "euv",
@@ -254,102 +353,150 @@
       "unit": "DN/s",
       "scale": "log",
       "display_range": [
-        1.3027023077011108,
-        31.799070358276367
+        1.7066510915756226,
+        27.482410430908203
       ],
       "colormap": "sdoaia304",
       "sources": [
         {
+          "instrument": "AIA",
           "file": "AIA20170908_0000_0304.fits",
           "time": "2017-09-08T00:00:05.130",
           "age_days": -0.0,
-          "coverage": 0.3144
+          "coverage": 0.427,
+          "gain": 1.0
         },
         {
+          "instrument": "AIA",
           "file": "AIA20170907_0000_0304.fits",
           "time": "2017-09-07T00:00:05.130",
           "age_days": 1.0,
-          "coverage": 0.0279
+          "coverage": 0.427,
+          "gain": 1.0188
         },
         {
+          "instrument": "AIA",
+          "file": "AIA20170909_0000_0304.fits",
+          "time": "2017-09-09T00:00:05.130",
+          "age_days": -1.0,
+          "coverage": 0.427,
+          "gain": 1.01
+        },
+        {
+          "instrument": "AIA",
           "file": "AIA20170905_0000_0304.fits",
           "time": "2017-09-05T00:00:05.130",
           "age_days": 3.0,
-          "coverage": 0.0558
+          "coverage": 0.427,
+          "gain": 1.0196
         },
         {
+          "instrument": "AIA",
+          "file": "AIA20170911_0000_0304.fits",
+          "time": "2017-09-11T00:00:05.130",
+          "age_days": -3.0,
+          "coverage": 0.427,
+          "gain": 0.9858
+        },
+        {
+          "instrument": "AIA",
           "file": "AIA20170903_0000_0304.fits",
           "time": "2017-09-03T00:00:05.150",
           "age_days": 5.0,
-          "coverage": 0.0558
+          "coverage": 0.4269,
+          "gain": 1.0348
         },
         {
+          "instrument": "AIA",
+          "file": "AIA20170913_0000_0304.fits",
+          "time": "2017-09-13T00:00:05.140",
+          "age_days": -5.0,
+          "coverage": 0.4269,
+          "gain": 0.987
+        },
+        {
+          "instrument": "AIA",
           "file": "AIA20170901_0000_0304.fits",
           "time": "2017-09-01T00:00:05.130",
           "age_days": 7.0,
-          "coverage": 0.0558
+          "coverage": 0.4268,
+          "gain": 1.0604
         },
         {
+          "instrument": "AIA",
+          "file": "AIA20170915_0000_0304.fits",
+          "time": "2017-09-15T00:00:05.130",
+          "age_days": -7.0,
+          "coverage": 0.4268,
+          "gain": 1.0019
+        },
+        {
+          "instrument": "AIA",
           "file": "AIA20170830_0000_0304.fits",
           "time": "2017-08-30T00:00:05.130",
           "age_days": 9.0,
-          "coverage": 0.0557
+          "coverage": 0.4267,
+          "gain": 1.0756
         },
         {
+          "instrument": "AIA",
+          "file": "AIA20170917_0000_0304.fits",
+          "time": "2017-09-17T00:00:05.130",
+          "age_days": -9.0,
+          "coverage": 0.4267,
+          "gain": 1.0349
+        },
+        {
+          "instrument": "AIA",
           "file": "AIA20170828_0000_0304.fits",
           "time": "2017-08-28T00:00:05.130",
           "age_days": 11.0,
-          "coverage": 0.0558
+          "coverage": 0.4265,
+          "gain": 1.084
         },
         {
+          "instrument": "AIA",
+          "file": "AIA20170919_0000_0304.fits",
+          "time": "2017-09-19T00:00:05.130",
+          "age_days": -11.0,
+          "coverage": 0.4266,
+          "gain": 1.0417
+        },
+        {
+          "instrument": "AIA",
           "file": "AIA20170826_0000_0304.fits",
           "time": "2017-08-26T00:00:05.130",
           "age_days": 13.0,
-          "coverage": 0.0559
+          "coverage": 0.4263,
+          "gain": 1.0896
         },
         {
+          "instrument": "AIA",
+          "file": "AIA20170921_0000_0304.fits",
+          "time": "2017-09-21T00:00:05.130",
+          "age_days": -13.0,
+          "coverage": 0.4264,
+          "gain": 1.0367
+        },
+        {
+          "instrument": "AIA",
           "file": "AIA20170824_0000_0304.fits",
           "time": "2017-08-24T00:00:05.120",
           "age_days": 15.0,
-          "coverage": 0.0558
+          "coverage": 0.4261,
+          "gain": 1.0943
         },
         {
-          "file": "AIA20170822_0000_0304.fits",
-          "time": "2017-08-22T00:00:05.130",
-          "age_days": 17.0,
-          "coverage": 0.0428
-        },
-        {
-          "file": "AIA20170820_0000_0304.fits",
-          "time": "2017-08-20T00:00:05.130",
-          "age_days": 19.0,
-          "coverage": 0.0231
-        },
-        {
-          "file": "AIA20170818_0000_0304.fits",
-          "time": "2017-08-18T00:00:05.130",
-          "age_days": 21.0,
-          "coverage": 0.0149
-        },
-        {
-          "file": "AIA20170816_0000_0304.fits",
-          "time": "2017-08-16T00:00:05.130",
-          "age_days": 23.0,
-          "coverage": 0.0098
-        },
-        {
-          "file": "AIA20170814_0000_0304.fits",
-          "time": "2017-08-14T00:00:05.130",
-          "age_days": 25.0,
-          "coverage": 0.0063
-        },
-        {
-          "file": "AIA20170812_0000_0304.fits",
-          "time": "2017-08-12T00:00:05.130",
-          "age_days": 27.0,
-          "coverage": 0.0039
+          "instrument": "AIA",
+          "file": "AIA20170923_0000_0304.fits",
+          "time": "2017-09-23T00:00:05.130",
+          "age_days": -15.0,
+          "coverage": 0.4262,
+          "gain": 1.0339
         }
-      ]
+      ],
+      "synthetic_file": "euv_304_synthetic.npy",
+      "synthetic_fraction": 0.01302
     },
     "br_surface": {
       "kind": "magnetogram",
@@ -370,6 +517,17 @@
       "display_range": [
         -0.20083747545628824,
         0.20083747545628824
+      ],
+      "colormap": "RdBu_r"
+    },
+    "open_field": {
+      "kind": "open_field",
+      "file": "open_field.npy",
+      "unit": "",
+      "scale": "linear_symmetric",
+      "display_range": [
+        -1.0,
+        1.0
       ],
       "colormap": "RdBu_r"
     }

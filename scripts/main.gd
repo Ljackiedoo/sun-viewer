@@ -14,10 +14,18 @@ extends Node3D
 ##   --grid --age            Carrington grid / data-age tint
 ##   --seeds=lon,lat;...     trace field lines from these Carrington positions (deg)
 ##   --no-lines              hide the PFSS field lines
+##   --style=science         Science style (default: explore)
+##   --quality=performance   for standalone headsets / integrated GPUs (default: powerful)
+##   --no-animate            no pulses / shimmer / flow
+##   --no-corona --no-sheet  hide the corona glow / the current sheet
+##   --synthetic             show regions filled by texture synthesis
+##   --play                  start time playback
+##   --frames=<n>            frames to wait before --screenshot (default 40)
 
 signal current_changed(index: int)
 signal playing_changed(playing: bool)
-signal hover_changed(text: String)
+signal hover_changed(info: Dictionary)   ## SunSystem.probe() result, {} when not on the Sun
+signal view_changed
 
 const XR_RIG := preload("res://scripts/rigs/xr_rig.gd")
 const DESKTOP_RIG := preload("res://scripts/rigs/desktop_rig.gd")
@@ -28,10 +36,16 @@ const SUN_HOME := Transform3D(Basis.IDENTITY, Vector3(0, 1.35, -1.6))
 @onready var sun: SunSystem = $SunSystem
 @onready var library: SnapshotLibrary = $SnapshotLibrary
 @onready var runner: PipelineRunner = $PipelineRunner
+@onready var environment: Environment = $WorldEnvironment.environment
+@onready var floor_grid: MeshInstance3D = $Floor
 
 var current_index := -1
 var playing := false
-var play_interval := 1.5      ## seconds per snapshot during playback
+var play_interval := 2.0:     ## seconds per snapshot during playback
+	set(v):
+		play_interval = v
+		if sun != null:
+			sun.transition_time = minf(1.5, v * 0.85)
 var rig: Node3D
 
 var _play_clock := 0.0
@@ -50,9 +64,16 @@ func _ready() -> void:
 	library.library_changed.connect(_on_library_changed)
 	runner.snapshot_built.connect(_on_snapshot_built)
 
+	sun.transition_time = minf(1.5, play_interval * 0.85)
+	sun.settings_changed.connect(_apply_environment)
 	_apply_view_args()          # before the rig builds its panel, so the panel shows this state
 	rig = _create_rig()
 	add_child(rig)
+	# The floor grid is a comfort aid in VR; on the desktop it only clutters.
+	floor_grid.visible = rig.name == "XRRig"
+	_apply_environment()
+	if _args.has("play"):
+		set_playing.call_deferred(true)
 
 	if library.snapshots.is_empty():
 		push_warning("No snapshots found. Build some via the Data tab or python/build_snapshot.py.")
@@ -119,10 +140,22 @@ func _on_snapshot_loaded(s: Snapshot) -> void:
 	sun.show_snapshot(s)
 	library.prefetch((current_index + 1) % library.snapshots.size())
 	if _args.has("screenshot") and _screenshot_frames < 0:
-		_screenshot_frames = 10
+		_screenshot_frames = int(_args.get("frames", "40"))
 
 
 func _apply_view_args() -> void:
+	if _args.get("style", "") == "science":
+		sun.set_style(SunSystem.Style.SCIENCE)
+	if _args.get("quality", "") == "performance":
+		sun.set_quality(SunSystem.Quality.PERFORMANCE)
+	if _args.has("no-animate"):
+		sun.set_animate(false)
+	if _args.has("no-corona"):
+		sun.set_corona(false)
+	if _args.has("no-sheet"):
+		sun.set_current_sheet(false)
+	if _args.has("synthetic"):
+		sun.set_show_synthetic(true)
 	if _args.has("layer"):
 		sun.set_surface_layer(_args["layer"])
 	if _args.has("source-surface") or _args.has("hcs-only"):
@@ -157,6 +190,34 @@ func _on_snapshot_built(dir: String) -> void:
 
 # ------------------------------------------------------------------ misc
 
+## Post-processing per style: Explore glows (HDR bloom, filmic AgX tone
+## mapping); Science shows colour tables exactly (linear, no bloom).
+## Glow is costly on standalone headsets, so Performance turns it down.
+func _apply_environment() -> void:
+	var explore := sun.style == SunSystem.Style.EXPLORE
+	var powerful := sun.quality == SunSystem.Quality.POWERFUL
+	environment.glow_enabled = explore
+	environment.glow_intensity = 0.7 if powerful else 0.5
+	environment.glow_strength = 1.0
+	environment.glow_bloom = 0.03
+	environment.glow_hdr_threshold = 1.0
+	environment.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
+	for i in 7:
+		environment.set_glow_level(i, [0.0, 0.6, 1.0, 1.0, 0.8, 0.6 if powerful else 0.0, 0.0][i])
+	environment.tonemap_mode = Environment.TONE_MAPPER_ACES if explore else Environment.TONE_MAPPER_LINEAR
+	environment.tonemap_exposure = 1.0
+	get_viewport().msaa_3d = Viewport.MSAA_4X if powerful else Viewport.MSAA_2X
+	view_changed.emit()
+
+
+func set_style(s: SunSystem.Style) -> void:
+	sun.set_style(s)
+
+
+func set_quality(q: SunSystem.Quality) -> void:
+	sun.set_quality(q)
+
+
 func reset_sun() -> void:
 	sun.transform = SUN_HOME.scaled_local(Vector3.ONE * sun.metres_per_rsun)
 
@@ -165,7 +226,7 @@ func reset_sun() -> void:
 ## values under the pointer.
 func update_hover(origin: Vector3, direction: Vector3) -> Dictionary:
 	var hit := sun.pick(origin, direction)
-	hover_changed.emit(sun.describe(hit))
+	hover_changed.emit(sun.probe(hit))
 	return hit
 
 

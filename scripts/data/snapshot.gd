@@ -17,6 +17,7 @@ var unix_time: float
 # --- filled by load_data() -------------------------------------------------
 var images: Dictionary = {}          ## layer name -> Image (FORMAT_RH, Carrington plate carree)
 var age_images: Dictionary = {}      ## layer name -> Image (days before snapshot)
+var synthetic_images: Dictionary = {} ## layer name -> Image (1 = filled by texture synthesis)
 var lines: FieldLineSet
 var grid: FieldGrid
 var is_loaded := false
@@ -25,6 +26,7 @@ var load_error := ""
 # --- filled by create_textures() ---------------------------------------------
 var textures: Dictionary = {}        ## layer name -> ImageTexture
 var age_textures: Dictionary = {}
+var synthetic_textures: Dictionary = {}
 
 
 static func from_dir(path: String) -> Snapshot:
@@ -83,6 +85,7 @@ func summary() -> String:
 func load_data() -> void:
 	images.clear()
 	age_images.clear()
+	synthetic_images.clear()
 	for layer in layer_names():
 		var meta := layer_meta(layer)
 		var img := _load_image(meta["file"])
@@ -94,6 +97,10 @@ func load_data() -> void:
 			var age := _load_image(meta["age_file"])
 			if age != null:
 				age_images[layer] = age
+		if meta.has("synthetic_file"):
+			var syn := _load_image(meta["synthetic_file"])
+			if syn != null:
+				synthetic_images[layer] = syn
 	lines = FieldLineSet.from_files(dir, manifest["fieldlines"])
 	grid = FieldGrid.from_npy(Npy.load_file(dir.path_join(manifest["field_grid"]["file"])),
 			source_surface_radius())
@@ -108,13 +115,17 @@ func create_textures() -> void:
 		textures[layer] = ImageTexture.create_from_image(images[layer])
 	for layer in age_images:
 		age_textures[layer] = ImageTexture.create_from_image(age_images[layer])
+	for layer in synthetic_images:
+		synthetic_textures[layer] = ImageTexture.create_from_image(synthetic_images[layer])
 
 
 func unload() -> void:
 	images.clear()
 	age_images.clear()
+	synthetic_images.clear()
 	textures.clear()
 	age_textures.clear()
+	synthetic_textures.clear()
 	lines = null
 	grid = null
 	is_loaded = false
@@ -123,6 +134,16 @@ func unload() -> void:
 ## Value of a layer at Carrington (lon, lat) in degrees; NAN where no data.
 func sample_layer(layer: String, lon_deg: float, lat_deg: float, age := false) -> float:
 	var img: Image = (age_images if age else images).get(layer)
+	if img == null:
+		return NAN
+	var x := clampi(int(fposmod(lon_deg, 360.0) / 360.0 * img.get_width()), 0, img.get_width() - 1)
+	var y := clampi(int((90.0 - lat_deg) / 180.0 * img.get_height()), 0, img.get_height() - 1)
+	return img.get_pixel(x, y).r
+
+
+## 1 where the layer was filled by texture synthesis, 0 where observed, NAN if unknown.
+func sample_synthetic(layer: String, lon_deg: float, lat_deg: float) -> float:
+	var img: Image = synthetic_images.get(layer)
 	if img == null:
 		return NAN
 	var x := clampi(int(fposmod(lon_deg, 360.0) / 360.0 * img.get_width()), 0, img.get_width() - 1)

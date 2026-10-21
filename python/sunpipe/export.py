@@ -6,7 +6,9 @@ convention, fieldlines.py for the line arrays, pfss_model.export_grid for B):
 
   <id>/manifest.json         metadata, units, display ranges, provenance
   <id>/euv_171.npy, ...      float16 (H, W)   DN/s   (NaN = no data)
-  <id>/euv_171_age.npy ...   float16 (H, W)   days before snapshot time
+  <id>/euv_171_age.npy ...   float16 (H, W)   |days| between data and snapshot time
+  <id>/euv_171_synthetic.npy float16 (H, W)   1 = filled by texture synthesis (holefill.py)
+  <id>/open_field.npy        float16 (H, W)   +1/-1 open field (outward/inward), 0 closed
   <id>/br_surface.npy        float16 (H, W)   Gauss, PFSS lower boundary
   <id>/br_source.npy         float16 (H, W)   Gauss, Br at r = rss
   <id>/lines_points.npy      float32 (N, 3)   R_sun, Carrington-Cartesian
@@ -37,6 +39,13 @@ def _save(folder: Path, name: str, arr: np.ndarray, dtype) -> str:
     return name
 
 
+def _area_fraction(mask: np.ndarray) -> float:
+    """Fraction of the sphere's area covered by mask > 0.5 (texture rows are not equal-area)."""
+    h = mask.shape[0]
+    w = np.cos(np.deg2rad(90.0 - (np.arange(h) + 0.5) * 180.0 / h))[:, None]
+    return round(float((w * (mask > 0.5)).sum() / (w.sum() * mask.shape[1])), 5)
+
+
 def _log_range(data: np.ndarray) -> list[float]:
     v = data[np.isfinite(data) & (data > 0)]
     if v.size == 0:
@@ -45,7 +54,7 @@ def _log_range(data: np.ndarray) -> list[float]:
 
 
 def write_snapshot(out_root: Path, t, meta: dict, euv: dict, br_surface: np.ndarray,
-                   br_source: np.ndarray, lines: dict, grid: dict) -> Path:
+                   br_source: np.ndarray, lines: dict, grid: dict, open_map=None) -> Path:
     sid = snapshot_id(t)
     final = out_root / sid
     tmp = out_root / f".{sid}.tmp"
@@ -66,6 +75,10 @@ def write_snapshot(out_root: Path, t, meta: dict, euv: dict, br_surface: np.ndar
             "colormap": f"sdoaia{wl}",
             "sources": comp["sources"],
         }
+        if "synthetic" in comp:
+            layers[f"euv_{wl}"]["synthetic_file"] = _save(tmp, f"euv_{wl}_synthetic.npy",
+                                                          comp["synthetic"], np.float16)
+            layers[f"euv_{wl}"]["synthetic_fraction"] = _area_fraction(comp["synthetic"])
     bmax = float(np.nanpercentile(np.abs(br_surface), 99.5))
     layers["br_surface"] = {
         "kind": "magnetogram",
@@ -82,6 +95,15 @@ def write_snapshot(out_root: Path, t, meta: dict, euv: dict, br_surface: np.ndar
         "display_range": [-smax, smax],
         "colormap": "RdBu_r",
     }
+
+    if open_map is not None:
+        layers["open_field"] = {
+            "kind": "open_field",
+            "file": _save(tmp, "open_field.npy", open_map, np.float16),
+            "unit": "", "scale": "linear_symmetric",
+            "display_range": [-1.0, 1.0],
+            "colormap": "RdBu_r",
+        }
 
     fieldlines = {
         "points": _save(tmp, "lines_points.npy", lines["points"], np.float32),

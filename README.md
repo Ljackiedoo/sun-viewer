@@ -4,8 +4,12 @@ Explore the Sun's coronal magnetic field in VR (or on the desktop) from real
 observations:
 
 1. **SDO/AIA EUV images → full-sun Carrington texture** on a sphere
-   (171 / 193 / 304 Å; the far side is filled from older images, rotated forward
-   with differential rotation, and every pixel knows how old its data is).
+   (171 / 193 / 304 Å; the far side is blended from images up to ±13 days away,
+   rotated with differential rotation and corrected for limb brightening, and
+   every pixel knows how old its data is). What no telescope saw (a polar cap,
+   ~1 % of the sphere) is filled by **physics-guided texture synthesis**
+   (`holefill.py`: regression on the PFSS open/closed map, image quilting,
+   Poisson blending) and flagged in a mask; `compare_holefill.py` evaluates it.
 2. **GONG synoptic magnetogram → PFSS model** (potential field source surface,
    solved with `sunkit-magex`).
 3. **PFSS → 3-D magnetic field lines**: precomputed lines plus lines you trace
@@ -77,7 +81,17 @@ python/.venv/Scripts/python -m pip install -r python/requirements.txt
 The app looks for Python at `sun_viewer/pipeline/python_executable` in
 Project Settings.
 
-**Figures from the command line** (user arguments after `--`):
+**Two styles, two quality levels.** *Explore* (default) is for the public:
+plain-language menus, a warm HDR Sun with relief and limb glow, a PFSS-shaped
+corona, glowing field-line ribbons with light pulses along the field, the
+current sheet as a 3-D surface, bloom, and smooth rotation/cross-fades between
+snapshots during playback. *Science* shows the exact colour tables and thin
+lines. *Powerful* targets desktop GPUs; *Performance* (fewer lines, no relief,
+less bloom) targets standalone headsets and integrated GPUs.
+
+**Figures from the command line** (user arguments after `--`, see `scripts/main.gd`
+for all, e.g. `--style=science`, `--quality=performance`, `--synthetic`,
+`--camera=yaw,pitch,distance`, `--play`):
 
 ```bash
 godot --path . -- --desktop --snapshot=20170906T0000 --layer=euv_193 --source-surface --grid --seeds="120,-9;300,10" --screenshot=fig.png
