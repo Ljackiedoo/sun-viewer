@@ -17,6 +17,8 @@ config/icon="res://icon.svg"
 
 [display]
 
+window/size/viewport_width=1920
+window/size/viewport_height=1080
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
 
@@ -31,7 +33,6 @@ version_control/autoload_on_startup=true
 
 [rendering]
 
-rendering_device/driver.windows="vulkan"
 anti_aliasing/quality/msaa_3d=2
 
 [sun_viewer]

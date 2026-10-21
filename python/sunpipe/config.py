@@ -28,6 +28,16 @@ class EUVConfig:
     # going back `fill_span_days` (one synodic rotation covers everything).
     fill_cadence_days: float = 2.0
     fill_span_days: float = 26.0
+    # Also use images AFTER the snapshot: half the span goes back, half forward,
+    # so the oldest data is ~half as old and the seam moves to the far side.
+    # Only for retrospective snapshots (future images of "now" don't exist,
+    # so they are skipped). On by default; the near side is identical either way.
+    fill_future: bool = True
+    # Add STEREO-A/EUVI at the snapshot time as a second observer (sees part
+    # of the far side now). Skipped when it has no usable overlap with AIA.
+    stereo_a: bool = False
+    # EUVI cadence varies by channel and year, so search further than for AIA.
+    stereo_window_minutes: int = 120
     # Rotate older images forward to the snapshot time with differential
     # rotation (sunpy.coordinates.propagate_with_solar_surface).
     differential_rotation: bool = True
