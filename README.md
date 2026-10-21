@@ -6,7 +6,10 @@ observations:
 1. **SDO/AIA EUV images → full-sun Carrington texture** on a sphere
    (171 / 193 / 304 Å; the far side is blended from images up to ±13 days away,
    rotated with differential rotation and corrected for limb brightening, and
-   every pixel knows how old its data is). What no telescope saw (a polar cap,
+   every pixel knows how old its data is). From mid-2020 Solar Orbiter's EUI
+   joins as a second viewpoint at the snapshot time; from 2025 its inclined
+   orbit shows the poles (`solo.py`; e.g. 2025-04-30: unobserved area
+   0.78 % -> 0.02 %). What no telescope saw (a polar cap,
    ~1 % of the sphere) is filled by **physics-guided texture synthesis**
    (`holefill.py`: regression on the PFSS open/closed map, image quilting,
    Poisson blending) and flagged in a mask; `compare_holefill.py` evaluates it.

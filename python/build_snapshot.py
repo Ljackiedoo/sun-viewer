@@ -91,6 +91,7 @@ def build_one(t: datetime, out_root: Path, cfg: PipelineConfig, stage: P.Stage) 
                 "differential_rotation": cfg.euv.differential_rotation,
                 "fill_future": cfg.euv.fill_future,
                 "stereo_a": cfg.euv.stereo_a,
+                "solar_orbiter": cfg.euv.solar_orbiter,
                 "holes_filled": cfg.euv.fill_holes},
     }
     return export.write_snapshot(out_root, t, meta, composites, br_surface, br_source, lines, grid,
@@ -110,6 +111,7 @@ def main(argv=None) -> int:
     ap.add_argument("--no-diffrot", action="store_true", help="disable differential rotation of fill images")
     ap.add_argument("--no-fill", action="store_true", help="leave unobserved regions empty (NaN)")
     ap.add_argument("--stereo", action="store_true", help="add STEREO-A/EUVI as a second observer")
+    ap.add_argument("--no-solo", action="store_true", help="don't use Solar Orbiter EUI even where available")
     ap.add_argument("--rss", type=float, help="source surface radius (R_sun)")
     ap.add_argument("--quick", action="store_true", help="fewer seeds and fill images (for testing)")
     args = ap.parse_args(argv)
@@ -129,6 +131,8 @@ def main(argv=None) -> int:
         cfg.euv.fill_holes = False
     if args.stereo:
         cfg.euv.stereo_a = True
+    if args.no_solo:
+        cfg.euv.solar_orbiter = False
     if args.rss:
         cfg.pfss.source_surface_radius = args.rss
     if args.quick:

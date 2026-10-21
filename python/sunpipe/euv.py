@@ -46,6 +46,8 @@ from sunpy.coordinates import Heliocentric, HeliographicCarrington, propagate_wi
 from .fetch import DataNotFound, fetch_aia
 from .grids import car_pixel_centres
 from .progress import warn
+from .solo import FIRST_DATA as SOLO_FIRST_DATA
+from .solo import fetch_eui, load_eui
 from .stereo import fetch_euvi, load_euvi
 
 # Fill images are taken on a fixed absolute time grid so that consecutive
@@ -237,6 +239,16 @@ def _add_image(a, inst, m, path, sampler, target, cfg):
       # gain is unknown, and EUVI DN/s differ from AIA DN/s by a large factor.
       ref = a["snapshot"]
       gain = None if ref is None else _match_gain(ref, vals, sampler.mu, CROSS_MATCH_MIN_MU)
+      if gain is None and inst == "EUI-FSI" and ref is not None:
+         # Solar Orbiter is often far from the Sun-Earth line, so its view may
+         # not overlap the AIA snapshot at all. Both are in face-on units (CLV
+         # divided out), so the median brightness of what each sees well is a
+         # usable, if rougher, calibration.
+         mine = vals[(sampler.mu >= CROSS_MATCH_MIN_MU) & (vals > 0)]
+         theirs = ref[0][(ref[1] >= CROSS_MATCH_MIN_MU) & (ref[0] > 0)]
+         if mine.size > GAIN_MIN_OVERLAP and theirs.size > GAIN_MIN_OVERLAP:
+            gain = float(np.median(theirs) / np.median(mine))
+            warn(f"{inst} {path.name}: no overlap with the AIA snapshot, gain from medians ({gain:.3g})")
       if gain is None:
          warn(f"{inst} {path.name}: no usable overlap with the AIA snapshot, skipped")
          return False
@@ -307,6 +319,10 @@ def build_composite(t: datetime, cfg, cache_dir, report=None) -> dict:
       jobs.insert(1, ("EUVI-A", t,
                       lambda tk, wl: fetch_euvi(tk, wl, cache_dir, cfg.stereo_window_minutes),
                       load_euvi))
+   if cfg.solar_orbiter and t >= SOLO_FIRST_DATA:
+      jobs.insert(1, ("EUI-FSI", t,
+                      lambda tk, wl: fetch_eui(tk, wl, cache_dir, cfg.solo_window_minutes),
+                      load_eui))
 
    for n, (inst, tk, fetch, load) in enumerate(jobs):
       if report:

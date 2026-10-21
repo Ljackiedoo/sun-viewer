@@ -44,6 +44,11 @@ class EUVConfig:
     stereo_a: bool = False
     # EUVI cadence varies by channel and year, so search further than for AIA.
     stereo_window_minutes: int = 120
+    # Add Solar Orbiter EUI/FSI at the snapshot time where it exists (from
+    # mid-2020). From 2025 its inclined orbit shows the poles. Skipped
+    # automatically when there is no data.
+    solar_orbiter: bool = True
+    solo_window_minutes: int = 60
     # Rotate older images forward to the snapshot time with differential
     # rotation (sunpy.coordinates.propagate_with_solar_surface).
     differential_rotation: bool = True
