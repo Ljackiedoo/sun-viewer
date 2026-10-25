@@ -66,6 +66,7 @@ var source_opacity := 0.25
 var source_hcs_only := false
 var show_corona := true
 var show_clouds := true
+var show_depth := true                    ## parallax depth on the surface (Powerful only)
 var show_current_sheet := true
 var animate := true                       ## pulses along lines, surface shimmer, sheet flow
 var show_synthetic := false               ## hatch regions filled by texture synthesis
@@ -451,7 +452,7 @@ func _apply_depth() -> void:
 	var on := style == Style.EXPLORE and _euv_layer
 	var powerful := quality == Quality.POWERFUL
 	clouds.visible = on and show_clouds
-	_surface_mat.set_shader_parameter("depth_steps", 20 if (on and powerful) else 0)
+	_surface_mat.set_shader_parameter("depth_steps", 20 if (on and powerful and show_depth) else 0)
 	_surface_mat.set_shader_parameter("cloud_shadow", 0.45 if (on and show_clouds) else 0.0)
 	_surface_mat.set_shader_parameter("cloud_height", CLOUD_HEIGHT)
 	_cloud_mat.set_shader_parameter("drift", 0.02 if animate else 0.0)

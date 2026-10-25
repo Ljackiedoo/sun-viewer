@@ -18,6 +18,8 @@ extends Node3D
 ##   --quality=performance   for standalone headsets / integrated GPUs (default: powerful)
 ##   --no-animate            no pulses / shimmer / flow
 ##   --no-corona --no-sheet  hide the corona glow / the current sheet
+##   --no-clouds --no-depth  hide the cloud layer / the parallax depth
+##   --no-panel              hide the desktop panel (clean figures)
 ##   --synthetic             show regions filled by texture synthesis
 ##   --play                  start time playback
 ##   --frames=<n>            frames to wait before --screenshot (default 40)
@@ -364,6 +366,10 @@ func _apply_view_args() -> void:
 		sun.set_corona(false)
 	if _args.has("no-sheet"):
 		sun.set_current_sheet(false)
+	if _args.has("no-clouds"):
+		sun.set_clouds(false)
+	if _args.has("no-depth"):
+		sun.show_depth = false
 	if _args.has("synthetic"):
 		sun.set_show_synthetic(true)
 	if _args.has("layer"):
@@ -400,7 +406,7 @@ func _on_snapshot_built(dir: String) -> void:
 
 # ------------------------------------------------------------------ misc
 
-## Post-processing per style: Explore glows (HDR bloom, filmic AgX tone
+## Post-processing per style: Explore glows (HDR bloom, filmic ACES tone
 ## mapping); Science shows colour tables exactly (linear, no bloom).
 ## Glow is costly on standalone headsets, so Performance turns it down.
 func _apply_environment() -> void:

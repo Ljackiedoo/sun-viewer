@@ -44,6 +44,8 @@ func _ready() -> void:
 	panel.setup(app)
 	_place_panel()
 	get_viewport().size_changed.connect(_place_panel)
+	if "--no-panel" in OS.get_cmdline_user_args():
+		panel.visible = false          # clean figures
 
 
 func _place_panel() -> void:
