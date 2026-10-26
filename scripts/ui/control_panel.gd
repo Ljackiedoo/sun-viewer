@@ -308,6 +308,7 @@ func _build_picture(box: VBoxContainer) -> void:
 	box.add_child(_label("Changes how the picture looks, not the data. Kept for next time.",
 		SMALL, MUTED, true))
 	_picture_slider(box, "brightness", "Brightness")
+	_picture_slider(box, "lines", "Field lines")
 	_picture_science_note = _label("Science style keeps its colour tables exact; switch to Explore "
 		+ "for contrast, highlights, glow and more.", SMALL, MUTED, true)
 	box.add_child(_picture_science_note)

@@ -445,9 +445,9 @@ func _apply_style() -> void:
 		mat.set_shader_parameter("width", 0.011 if explore else 0.0035)
 		mat.set_shader_parameter("core_sharpness", 16.0 if explore else 4.0)
 		mat.set_shader_parameter("min_pixel_width", 1.2 if explore else 1.8)
-		mat.set_shader_parameter("intensity", 0.6 if explore else 1.0)
+		mat.set_shader_parameter("intensity", (0.6 if explore else 1.0) * picture.value("lines"))
 		mat.set_shader_parameter("pulse_strength", 1.2 if (explore and animate) else 0.0)
-	_seed_mat.set_shader_parameter("intensity", 1.6 if explore else 1.2)
+	_seed_mat.set_shader_parameter("intensity", (1.6 if explore else 1.2) * picture.value("lines"))
 
 
 func _set_blend(e: float) -> void:

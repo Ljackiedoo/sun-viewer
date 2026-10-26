@@ -18,6 +18,7 @@ const RANGES := {
 	"relief": [1.0, 0.0, 2.0],           # surface relief, factor (Powerful only)
 	"depth": [1.0, 0.0, 2.5],            # parallax depth, factor (Powerful only)
 	"clouds": [0.7, 0.0, 1.0],           # cloud layer opacity
+	"lines": [1.0, 0.0, 2.0],            # field-line brightness, factor (both styles)
 }
 
 var values := {}
