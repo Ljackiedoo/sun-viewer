@@ -536,6 +536,10 @@ func _update_about() -> void:
 	_about_title.text = "About this view: " + info["title"]
 	_about_text.text = info["text"]
 	_about_source.text = "Data: " + info["source"]
+	var s := app.current_snapshot()
+	if key == "br_surface" and s != null and s.manifest.has("magnetogram"):
+		# Which magnetogram this snapshot was built from (GONG, or HMI as fallback).
+		_about_source.text = "Data: " + str(s.manifest["magnetogram"].get("source", info["source"]))
 	_legend_title.text = info["title"] + "  (colour scale)"
 	_legend_bar.texture = app.sun.palette_texture(key)
 	_legend_lo.text = info["legend"][0]

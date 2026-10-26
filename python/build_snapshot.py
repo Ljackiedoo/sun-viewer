@@ -46,9 +46,9 @@ def build_one(t: datetime, out_root: Path, cfg: PipelineConfig, stage: P.Stage) 
 
     from sunpipe import euv, export, fetch, fieldlines, grids, holefill, magnetogram, pfss_model
 
-    stage(0.0, f"{t:%Y-%m-%d %H:%M}: fetching GONG synoptic magnetogram")
-    gong_path = fetch.fetch_gong(t, cfg.cache_dir)
-    br_map = magnetogram.load_synoptic_map(gong_path)
+    stage(0.0, f"{t:%Y-%m-%d %H:%M}: fetching the synoptic magnetogram")
+    mag_path, mag_source = fetch.fetch_magnetogram(t, cfg.cache_dir)
+    br_map = magnetogram.load_synoptic_map(mag_path)
 
     stage(0.08, "solving PFSS")
     out = pfss_model.solve(br_map, cfg.pfss.source_surface_radius, cfg.pfss.n_radial)
@@ -80,7 +80,7 @@ def build_one(t: datetime, out_root: Path, cfg: PipelineConfig, stage: P.Stage) 
             "distance_au": float(sun.earth_distance(t).to_value(u.AU)),
         },
         "carrington_rotation": float(sun.carrington_rotation_number(t)),
-        "magnetogram": {"source": "NSO GONG mrzqs", "file": gong_path.name,
+        "magnetogram": {"source": mag_source, "file": mag_path.name,
                         "time": br_map.date.isot},
         "pfss": {"solver": "sunkit-magex finite-difference",
                  "source_surface_radius": cfg.pfss.source_surface_radius,

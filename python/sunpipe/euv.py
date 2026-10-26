@@ -425,6 +425,12 @@ def build_composite(t: datetime, cfg, cache_dir, report=None) -> dict:
          return job[2](job[1], wl)
       except DataNotFound as exc:
          return exc
+      except Exception as exc:
+         # Extra observers (STEREO, Solar Orbiter) are optional: a server that is
+         # down only drops them. Without AIA there is no composite: fail loudly.
+         if job[0] == "AIA":
+            raise
+         return DataNotFound(f"{job[0]} {wl}: {exc}")
    with ThreadPoolExecutor(FETCH_WORKERS) as pool:
       futures = {(n, wl): pool.submit(get, job, wl) for n, job in enumerate(jobs) for wl in cfg.wavelengths}
    fetched = {k: f.result() for k, f in futures.items()}

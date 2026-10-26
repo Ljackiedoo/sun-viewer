@@ -48,7 +48,8 @@ const LAYERS := {
 	"br_surface": {
 		"title": "Magnetic map",
 		"subtitle": "The magnetic field at the surface",
-		"text": "Measured by telescopes on Earth (the GONG network). White: the field points "
+		"text": "Measured by the GONG telescopes on Earth or, when their data are not available, "
+			+ "by the HMI instrument on the SDO spacecraft. White: the field points "
 			+ "out of the Sun; black: it points in. Every closed field line starts in a white "
 			+ "area and ends in a black one. In sunspots the field is several thousand times "
 			+ "stronger than Earth's.",

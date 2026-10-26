@@ -7,31 +7,75 @@ Two sources, both public and without registration:
   https://gong2.nso.edu/oQR/zqs/YYYYMM/mrzqsYYMMDD/
 * SDO/AIA "synoptic" level-1.5 images (1024x1024, 2 min cadence), JSOC:
   https://jsoc1.stanford.edu/data/aia/synoptic/YYYY/MM/DD/HHH00/
+* Fallback magnetogram when NSO is unreachable: SDO/HMI synoptic Br maps,
+  one per Carrington rotation, JSOC: https://jsoc1.stanford.edu/data/hmi/synoptic/
+
+Every request is retried (_RETRIES) with a pause. A host that cannot even be
+reached is remembered as down for the rest of the run, so later requests fail
+at once (SourceUnavailable) instead of each waiting for the connect timeout.
 
 Swap this module out (e.g. for sunpy.net.Fido or HMI synoptic maps from JSOC)
 without touching the rest of the pipeline: callers only need a local path.
 """
 import re
+import threading
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
 
 GONG_ROOT = "https://gong2.nso.edu/oQR/zqs"
 AIA_ROOT = "https://jsoc1.stanford.edu/data/aia/synoptic"
+HMI_ROOT = "https://jsoc1.stanford.edu/data/hmi/synoptic"
 _GONG_RE = re.compile(r'href="(mrzqs(\d{6})t(\d{4})c\d{4}_\d{3}\.fits\.gz)"')
 _TIMEOUT = 60
+_RETRIES = 3
+_RETRY_PAUSE_S = (2.0, 6.0)          # before the 2nd and the 3rd attempt
 _HEADERS = {"User-Agent": "sun-viewer-pipeline/1.0 (research visualisation)"}
+_down_hosts: set[str] = set()
+_down_lock = threading.Lock()
 
 
 class DataNotFound(RuntimeError):
     pass
 
 
+class SourceUnavailable(RuntimeError):
+    """A data server did not answer (down, blocked or offline), even after retries."""
+
+
 def _get(url: str) -> bytes:
+    host = urllib.parse.urlparse(url).netloc
+    with _down_lock:
+        if host in _down_hosts:
+            raise SourceUnavailable(f"{host} is not answering (gave up earlier in this run)")
     req = urllib.request.Request(url, headers=_HEADERS)
-    with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
-        return resp.read()
+    err: Exception | None = None
+    for attempt in range(_RETRIES):
+        try:
+            with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as exc:
+            if exc.code < 500 or attempt == _RETRIES - 1:
+                raise                     # 404 etc. is an answer, not a failure to retry
+            err = exc
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            err = exc
+        if attempt < _RETRIES - 1:
+            print(f"  {host}: no answer ({_reason(err)}), trying again", flush=True)
+            time.sleep(_RETRY_PAUSE_S[attempt])
+    with _down_lock:
+        _down_hosts.add(host)
+    raise SourceUnavailable(f"{host} is not answering ({_reason(err)})") from err
+
+
+def _reason(exc: Exception) -> str:
+    r = getattr(exc, "reason", exc)
+    if isinstance(r, TimeoutError) or getattr(r, "winerror", None) == 10060:
+        return "connection timed out"
+    return str(r)
 
 
 def _download(url: str, dest: Path) -> Path:
@@ -85,6 +129,43 @@ def fetch_gong(t: datetime, cache_dir: Path, max_days: int = 3) -> Path:
     when, name = min(candidates, key=lambda c: abs((c[0] - t).total_seconds()))
     url = f"{GONG_ROOT}/{when:%Y%m}/mrzqs{when:%y%m%d}/{name}"
     return _download(url, cache_dir / "gong" / name)
+
+
+# --------------------------------------------------------------------------- HMI (fallback)
+
+def fetch_hmi_synoptic(t: datetime, cache_dir: Path) -> Path:
+    """
+    The SDO/HMI synoptic radial-field map of the Carrington rotation that
+    contains ``t``: the polar-field-filled version if it exists (better poles
+    for PFSS), else the plain or near-real-time map. A rotation map is built
+    from central-meridian data over ~27 days, so unlike GONG's hourly maps the
+    near side at ``t`` may be up to two weeks old. ~4 MB.
+    """
+    from sunpy.coordinates import sun
+    cr = int(sun.carrington_rotation_number(t))
+    for name in (f"hmi.Synoptic_Mr_polfil.{cr}.fits", f"hmi.Synoptic_Mr.{cr}.fits",
+                 f"hmi.Synoptic_Mr_nrt.{cr}.fits"):
+        try:
+            return _download(f"{HMI_ROOT}/{name}", cache_dir / "hmi" / name)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:
+                raise
+    raise DataNotFound(f"No HMI synoptic map for Carrington rotation {cr}")
+
+
+def fetch_magnetogram(t: datetime, cache_dir: Path) -> tuple[Path, str]:
+    """
+    (path, source description) of the magnetogram for ``t``: GONG if NSO
+    answers and has a map near ``t``, else the HMI rotation map from JSOC.
+    """
+    try:
+        return fetch_gong(t, cache_dir), "NSO GONG mrzqs"
+    except (SourceUnavailable, DataNotFound) as exc:
+        print(f"WARNING: GONG magnetogram unavailable ({exc}); using the SDO/HMI synoptic "
+              "map of this Carrington rotation instead", flush=True)
+    path = fetch_hmi_synoptic(t, cache_dir)
+    rotation = path.name.split(".")[-2]
+    return path, f"SDO HMI synoptic, Carrington rotation {rotation} (whole-rotation map)"
 
 
 # --------------------------------------------------------------------------- AIA

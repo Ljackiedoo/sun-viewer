@@ -11,6 +11,10 @@ import sunpy.map
 
 import sunkit_magex.pfss.utils as pfss_utils
 
+# PFSS lower-boundary grid (longitude x sine latitude), as GONG's maps.
+PFSS_N_PHI = 360
+PFSS_N_S = 180
+
 
 def load_synoptic_map(path: Path) -> sunpy.map.GenericMap:
     """
@@ -24,7 +28,15 @@ def load_synoptic_map(path: Path) -> sunpy.map.GenericMap:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         m = sunpy.map.Map(path)
-    pfss_utils.is_cea_map(m, error=True)
+        pfss_utils.is_cea_map(m, error=True)
+        # Larger maps (HMI: 3600 x 1440) are averaged down to GONG's 360 x 180:
+        # the PFSS grid follows the map, and its cost grows quickly with size.
+        ny, nx = m.data.shape
+        if nx > PFSS_N_PHI and nx % PFSS_N_PHI == 0 and ny % PFSS_N_S == 0:
+            m = m.superpixel((nx // PFSS_N_PHI, ny // PFSS_N_S) * u.pix, func=np.nanmean)
+    # (HMI headers give CDELT1 < 0, a Carrington-time convention; the pixels
+    # already run with increasing longitude and sunpy's HMISynopticMap reports
+    # the right coordinates, so no flip: checked against GONG, r = 0.87.)
 
     nphi = m.data.shape[1]
     dphi = m.scale.axis1.to_value(u.deg / u.pix)
