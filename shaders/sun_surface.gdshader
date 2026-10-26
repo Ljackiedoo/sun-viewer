@@ -37,6 +37,10 @@ uniform vec3 nodata_color : source_color = vec3(0.06, 0.06, 0.07);
 // --- style -----------------------------------------------------------------
 uniform bool explore = false;
 uniform float hdr_gain = 3.0;             // extra brightness of the brightest regions
+uniform float contrast = 0.6;             // extra contrast of the colour scale (0 = data scale as is)
+// Roll off the brightest values instead of letting the tone mapper flatten them
+// to white: colour and structure survive in active regions. 0 = off.
+uniform float highlight_detail = 0.8;
 uniform float relief = 0.6;               // 0 = flat
 uniform float limb_brightening = 0.6;
 uniform vec3 rim_color : source_color = vec3(1.0, 0.55, 0.2);
@@ -81,6 +85,19 @@ float map_value(float v, vec2 range, int mode) {
 	return (v - range.x) / max(range.y - range.x, 1e-6);
 }
 
+// The top of the colour scale. Science: a hard clamp, so the colour table is
+// exact. Explore: a soft shoulder above `k`, so data brighter than the display
+// range (active-region cores) keeps its gradations instead of becoming one
+// flat patch of the brightest colour.
+float scale_top(float t) {
+	if (!explore || highlight_detail <= 0.0) {
+		return clamp(t, 0.0, 1.0);
+	}
+	float k = 1.0 - 0.25 * highlight_detail;
+	t = max(t, 0.0);
+	return t < k ? t : k + (1.0 - k) * (1.0 - exp(-(t - k) / (1.0 - k)));
+}
+
 // Value in 0..1 at uv (NaN-aware), cross-faded between snapshots.
 float level(vec2 uv) {
 	float a = texture(data_tex, uv).r;
@@ -97,7 +114,7 @@ float level(vec2 uv) {
 			t = mix(t, tc, comp_weight);
 		}
 	}
-	return clamp(t, 0.0, 1.0);
+	return scale_top(t);
 }
 
 // Brightness of the cloud source (171 A in the composite, else the layer itself), 0..1.
@@ -248,9 +265,19 @@ void fragment() {
 		// Plasma cells also modulate brightness, more on bright (active) areas.
 		float s = clamp(t + shimmer * 4.0 * (cells - 0.5) * (0.3 + 0.7 * t), 0.0, 1.0);
 		// Stronger contrast than the data scale: deep lanes dark, bright areas glowing.
-		col = texture(colormap, vec2(mix(s, smoothstep(0.05, 0.97, s), 0.6), 0.5)).rgb * shade;
+		col = texture(colormap, vec2(clamp(mix(s, smoothstep(0.05, 0.97, s), contrast), 0.0, 1.0), 0.5)).rgb * shade;
 		col *= 1.0 + hdr_gain * pow(s, 5.0);                       // active regions bloom
 		col *= 1.0 + limb_brightening * pow(1.0 - mu, 2.0);         // EUV limb brightening
+		if (highlight_detail > 0.0) {
+			// Above `knee`, compress the brightest channel smoothly towards knee + room
+			// and scale all channels alike, so the hue and the gradients are kept.
+			float peak = max(col.r, max(col.g, col.b));
+			float knee = 0.8;
+			float room = 0.4 + 5.0 * (1.0 - highlight_detail) * (1.0 - highlight_detail);   // 1: peaks stop at 1.2
+			if (peak > knee) {
+				col *= (knee + room * (1.0 - exp(-(peak - knee) / room))) / peak;
+			}
+		}
 		col += rim_color * rim_strength * pow(1.0 - mu, 5.0);       // glowing edge
 	}
 

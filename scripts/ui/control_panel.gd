@@ -66,6 +66,11 @@ var _updating := false
 var _date_initialised := false
 var _layer_group := ButtonGroup.new()
 var _section_setters := {}    # title -> Callable(open: bool)
+var _synthetic_note: Label
+var _picture_sliders := {}    # PictureSettings key -> HSlider
+var _picture_explore: VBoxContainer
+var _picture_powerful: VBoxContainer
+var _picture_science_note: Label
 
 
 func setup(app_: SunViewerApp) -> void:
@@ -147,6 +152,7 @@ func _build() -> void:
 	_build_time(_section(body, "Time", true))
 	_build_tools(_section(body, "More tools", false))
 	_build_settings(_section(body, "Settings", false))
+	_build_picture(_section(body, "Picture", false))
 	_build_data(_section(body, "Get new data", false))
 
 	# Fixed footer: legend + pointer read-out.
@@ -247,7 +253,14 @@ func _build_tools(box: VBoxContainer) -> void:
 	_toggle(box, "earth", sun.earth_marker.visible, sun.set_earth_marker)
 	_toggle(box, "grid", sun.graticule, sun.set_graticule)
 	_toggle(box, "age", sun.show_age, func(on): sun.show_age = on)
-	_toggle(box, "synthetic", sun.show_synthetic, sun.set_show_synthetic)
+	var show_filled := func(on: bool) -> void:
+		sun.set_show_synthetic(on)
+		var region := sun.synthetic_region()
+		if on and not region.is_empty():
+			app.turn_sun_to(region["centre"])     # the filled cap faces away from Earth: bring it into view
+	_toggle(box, "synthetic", sun.show_synthetic, show_filled)
+	_synthetic_note = _label("", SMALL, ACCENT, true)
+	box.add_child(_synthetic_note)
 	var show_ss := func(on: bool) -> void:
 		sun.set_source_surface(on, sun.source_opacity, sun.source_hcs_only)
 	_toggle(box, "source_surface", sun.source_surface.visible, show_ss)
@@ -287,6 +300,55 @@ func _build_settings(box: VBoxContainer) -> void:
 	_snapshot_list.custom_minimum_size.y = 200
 	_snapshot_list.item_selected.connect(func(i): if not _updating: app.select_snapshot(i))
 	box.add_child(_snapshot_list)
+
+
+## Sliders for how the picture looks (SunSystem.picture). Brightness works in
+## both styles; the rest only in Explore, relief and depth only on Powerful.
+func _build_picture(box: VBoxContainer) -> void:
+	box.add_child(_label("Changes how the picture looks, not the data. Kept for next time.",
+		SMALL, MUTED, true))
+	_picture_slider(box, "brightness", "Brightness")
+	_picture_science_note = _label("Science style keeps its colour tables exact; switch to Explore "
+		+ "for contrast, highlights, glow and more.", SMALL, MUTED, true)
+	box.add_child(_picture_science_note)
+	_picture_explore = VBoxContainer.new()
+	box.add_child(_picture_explore)
+	_picture_slider(_picture_explore, "contrast", "Contrast")
+	_picture_slider(_picture_explore, "highlights", "Glowing highlights")
+	_picture_slider(_picture_explore, "highlight_detail", "Detail in bright areas")
+	_picture_explore.add_child(_label("Higher keeps colour and structure in the brightest regions "
+		+ "instead of flat white.", SMALL, MUTED, true))
+	_picture_slider(_picture_explore, "glow", "Glow")
+	_picture_slider(_picture_explore, "saturation", "Colour strength")
+	_picture_slider(_picture_explore, "clouds", "Clouds")
+	_picture_powerful = VBoxContainer.new()
+	_picture_explore.add_child(_picture_powerful)
+	_picture_slider(_picture_powerful, "relief", "Surface relief")
+	_picture_slider(_picture_powerful, "depth", "Depth")
+	_button(box, "Reset picture", app.sun.reset_picture)
+
+
+func _picture_slider(parent: Control, key: String, text: String) -> void:
+	var r: Array = app.sun.picture.RANGES[key]
+	_picture_sliders[key] = _slider(parent, text, r[1], r[2], app.sun.picture.value(key), 0.05,
+		func(v: float) -> void: app.sun.set_picture(key, v))
+
+
+func _update_synthetic_note() -> void:
+	var sun := app.sun
+	_synthetic_note.visible = sun.show_synthetic
+	if not sun.show_synthetic:
+		return
+	var region := sun.synthetic_region()
+	if region.is_empty():
+		_synthetic_note.text = "Only the ultraviolet layers have filled-in areas."
+	elif region["centre"] == Vector3.ZERO or region["fraction"] <= 0.0:
+		_synthetic_note.text = "Nothing is filled in on this date: every part of the Sun was observed."
+	else:
+		var lat := rad_to_deg(asin(clampf(region["centre"].z, -1.0, 1.0)))
+		var where := "around the south pole" if lat < -45.0 else ("around the north pole" if lat > 45.0 else "")
+		_synthetic_note.text = "Filled in on this date: %.1f %% of the Sun%s, hatched in blue." % [
+			100.0 * region["fraction"], (", " + where) if where != "" else ""]
 
 
 func _build_data(box: VBoxContainer) -> void:
@@ -377,6 +439,8 @@ func _build_legend(parent: Control) -> void:
 func _on_snapshot_shown(s: Snapshot) -> void:
 	_rebuild_cards()
 	_update_date(s)
+	if not app.playing:
+		_update_synthetic_note()          # reads the mask (~0.1 s): not during playback
 	if not _date_initialised:
 		_date_initialised = true
 		var dt := Time.get_datetime_dict_from_unix_time(int(s.unix_time))
@@ -495,6 +559,12 @@ func _sync_view() -> void:
 	_corona_toggle.visible = explore
 	_clouds_toggle.visible = explore
 	_science_box.visible = not explore
+	_picture_explore.visible = explore
+	_picture_science_note.visible = not explore
+	_picture_powerful.visible = app.sun.quality == SunSystem.Quality.POWERFUL
+	for key in _picture_sliders:
+		_picture_sliders[key].set_value_no_signal(app.sun.picture.value(key))
+	_update_synthetic_note()
 	if _cards_box.get_child_count() != app.sun.surface_layers().size():
 		_rebuild_cards()
 	else:

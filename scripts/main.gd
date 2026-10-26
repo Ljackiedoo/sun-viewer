@@ -20,6 +20,7 @@ extends Node3D
 ##   --no-corona --no-sheet  hide the corona glow / the current sheet
 ##   --no-clouds --no-depth  hide the cloud layer / the parallax depth
 ##   --no-panel              hide the desktop panel (clean figures)
+##   --picture=glow:0,contrast:1   picture settings for this run (not saved; keys in picture_settings.gd)
 ##   --synthetic             show regions filled by texture synthesis
 ##   --play                  start time playback
 ##   --frames=<n>            frames to wait before --screenshot (default 40)
@@ -372,6 +373,12 @@ func _apply_view_args() -> void:
 		sun.show_depth = false
 	if _args.has("synthetic"):
 		sun.set_show_synthetic(true)
+	if _args.has("picture"):
+		for pair in str(_args["picture"]).split(",", false):
+			var kv := pair.split(":")
+			if kv.size() == 2 and sun.picture.RANGES.has(kv[0]):
+				sun.picture.set_value(kv[0], float(kv[1]))
+		sun.apply_picture()
 	if _args.has("layer"):
 		sun.set_surface_layer(_args["layer"])
 	if _args.has("source-surface") or _args.has("hcs-only"):
@@ -409,11 +416,13 @@ func _on_snapshot_built(dir: String) -> void:
 ## Post-processing per style: Explore glows (HDR bloom, filmic ACES tone
 ## mapping); Science shows colour tables exactly (linear, no bloom).
 ## Glow is costly on standalone headsets, so Performance turns it down.
+## The user's Picture settings scale exposure, glow and colour strength.
 func _apply_environment() -> void:
 	var explore := sun.style == SunSystem.Style.EXPLORE
 	var powerful := sun.quality == SunSystem.Quality.POWERFUL
-	environment.glow_enabled = explore
-	environment.glow_intensity = 0.7 if powerful else 0.5
+	var pic := sun.picture
+	environment.glow_enabled = explore and pic.value("glow") > 0.0
+	environment.glow_intensity = (0.7 if powerful else 0.5) * pic.value("glow")
 	environment.glow_strength = 1.0
 	environment.glow_bloom = 0.03
 	environment.glow_hdr_threshold = 1.0
@@ -421,7 +430,10 @@ func _apply_environment() -> void:
 	for i in 7:
 		environment.set_glow_level(i, [0.0, 0.6, 1.0, 1.0, 0.8, 0.6 if powerful else 0.0, 0.0][i])
 	environment.tonemap_mode = Environment.TONE_MAPPER_ACES if explore else Environment.TONE_MAPPER_LINEAR
-	environment.tonemap_exposure = 1.0
+	environment.tonemap_exposure = pic.value("brightness")
+	# Colour strength only in Explore: Science shows its colour tables unchanged.
+	environment.adjustment_enabled = explore and not is_equal_approx(pic.value("saturation"), 1.0)
+	environment.adjustment_saturation = pic.value("saturation")
 	get_viewport().msaa_3d = Viewport.MSAA_4X if powerful else Viewport.MSAA_2X
 	view_changed.emit()
 
@@ -436,6 +448,28 @@ func set_quality(q: SunSystem.Quality) -> void:
 
 func reset_sun() -> void:
 	sun.transform = SUN_HOME.scaled_local(Vector3.ONE * sun.metres_per_rsun)
+
+
+## Turn the Sun smoothly so that a Carrington direction faces the viewer
+## (e.g. the filled-in polar cap, which is never visible from Earth's side).
+func turn_sun_to(carrington_dir: Vector3) -> void:
+	var cam := get_viewport().get_camera_3d()
+	if cam == null or carrington_dir == Vector3.ZERO:
+		return
+	var from := (sun.carrington.global_basis * carrington_dir).normalized()
+	var to := (cam.global_position - sun.global_position).normalized()
+	if from.dot(to) > 0.7:
+		return                          # already in view
+	var turn := Quaternion(cam.global_basis.y, PI) if from.dot(to) < -0.999 else Quaternion(from, to)
+	var start := sun.global_transform
+	if _sun_turn != null:
+		_sun_turn.kill()
+	_sun_turn = create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	_sun_turn.tween_method(func(f: float) -> void:
+		sun.global_transform = Transform3D(Basis(Quaternion.IDENTITY.slerp(turn, f)) * start.basis, start.origin),
+		0.0, 1.0, 1.2)
+
+var _sun_turn: Tween
 
 
 ## Called by rigs with the current pointer ray so the panel can show data

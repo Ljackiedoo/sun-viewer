@@ -47,6 +47,9 @@ const SEED_RADIUS := 1.01
 const MAX_SEED_LINES := 64
 const CORONA_RADIUS := 6.0
 const SHEET_OUTER_RADIUS := 4.0
+const PictureSettings := preload("res://scripts/render/picture_settings.gd")
+const DEPTH_SCALE := 0.02                   ## R_sun: parallax depth of the darkest lanes at picture depth 1
+const CLOUD_SHADOW := 0.45                  ## shadow strength at the default cloud opacity
 
 ## Physical size of 1 R_sun in the room, in metres.
 @export var metres_per_rsun := 0.3:
@@ -74,6 +77,8 @@ var show_age := false:                    ## tint EUV layers by data age
 	set(v):
 		show_age = v
 		_apply_surface_layer()
+## Brightness, contrast, highlights, ... (panel: Picture). Saved between sessions.
+var picture := PictureSettings.new()
 
 var orientation_node: Node3D
 var carrington: Node3D
@@ -121,6 +126,7 @@ var _science_options := FieldLineMesh.Options.new()
 
 func _ready() -> void:
 	scale = Vector3.ONE * metres_per_rsun
+	picture.load_file()
 	_explore_options.color_mode = FieldLineMesh.ColorMode.ARTISTIC
 	_explore_options.density = 0.6
 	# The radial lines seeded at the source surface mostly add clutter in Explore.
@@ -418,13 +424,15 @@ func _apply_style() -> void:
 	var powerful := quality == Quality.POWERFUL
 	var m := _surface_mat
 	m.set_shader_parameter("explore", explore)
-	m.set_shader_parameter("relief", 0.6 if powerful else 0.0)
+	m.set_shader_parameter("relief", (0.6 if powerful else 0.0) * picture.value("relief"))
+	m.set_shader_parameter("contrast", picture.value("contrast"))
+	m.set_shader_parameter("highlight_detail", picture.value("highlight_detail"))
 	m.set_shader_parameter("shimmer", 0.07 if powerful else 0.0)
 	m.set_shader_parameter("boil_speed", 0.08 if animate else 0.0)
 	_chromo_mat.set_shader_parameter("animate", animate)
 	chromosphere.visible = explore
 	_apply_depth()
-	m.set_shader_parameter("hdr_gain", 1.3)
+	m.set_shader_parameter("hdr_gain", picture.value("highlights"))
 	m.set_shader_parameter("rim_strength", 1.4 if explore else 0.0)
 	corona.visible = explore and show_corona
 	current_sheet.visible = show_current_sheet
@@ -451,9 +459,13 @@ func _set_blend(e: float) -> void:
 func _apply_depth() -> void:
 	var on := style == Style.EXPLORE and _euv_layer
 	var powerful := quality == Quality.POWERFUL
-	clouds.visible = on and show_clouds
-	_surface_mat.set_shader_parameter("depth_steps", 20 if (on and powerful and show_depth) else 0)
-	_surface_mat.set_shader_parameter("cloud_shadow", 0.45 if (on and show_clouds) else 0.0)
+	var opacity := picture.value("clouds")
+	clouds.visible = on and show_clouds and opacity > 0.0
+	_cloud_mat.set_shader_parameter("opacity", opacity)
+	var depth := picture.value("depth")
+	_surface_mat.set_shader_parameter("depth_steps", 20 if (on and powerful and show_depth and depth > 0.0) else 0)
+	_surface_mat.set_shader_parameter("depth_scale", DEPTH_SCALE * depth)
+	_surface_mat.set_shader_parameter("cloud_shadow", CLOUD_SHADOW * opacity / 0.7 if clouds.visible else 0.0)
 	_surface_mat.set_shader_parameter("cloud_height", CLOUD_HEIGHT)
 	_cloud_mat.set_shader_parameter("drift", 0.02 if animate else 0.0)
 
@@ -462,6 +474,72 @@ func set_clouds(on: bool) -> void:
 	show_clouds = on
 	_apply_depth()
 	settings_changed.emit()
+
+
+## The filled-in (synthesised) part of the shown layer: {"fraction": area
+## fraction of the sphere, "centre": Carrington unit vector of the larger filled
+## cap, ZERO if none}. Empty if the layer has no synthetic mask (magnetograms).
+func synthetic_region() -> Dictionary:
+	if snapshot == null:
+		return {}
+	var layer := "euv_304" if surface_layer == COMPOSITE else surface_layer
+	var meta := snapshot.layer_meta(layer)
+	var img := snapshot.synthetic_image(layer) if meta.has("synthetic_file") else null
+	if img == null:
+		return {}
+	var key := snapshot.id + "/" + layer
+	if not _synthetic_regions.has(key):
+		# Area-weighted mean direction per hemisphere (every 4th pixel is plenty);
+		# the two polar caps would cancel out if averaged together.
+		var sums := [Vector3.ZERO, Vector3.ZERO]
+		var areas := [0.0, 0.0]
+		var w := img.get_width()
+		var h := img.get_height()
+		for y in range(0, h, 4):
+			var lat := deg_to_rad(90.0 - (y + 0.5) / h * 180.0)
+			var c := cos(lat)
+			var k := 0 if lat >= 0.0 else 1
+			for x in range(0, w, 4):
+				if img.get_pixel(x, y).r > 0.5:
+					var lon := (x + 0.5) / w * TAU
+					sums[k] += Vector3(c * cos(lon), c * sin(lon), sin(lat)) * c
+					areas[k] += c
+		var big := 0 if areas[0] >= areas[1] else 1
+		_synthetic_regions[key] = {"fraction": float(meta.get("synthetic_fraction", 0.0)),
+				"centre": (sums[big] as Vector3).normalized() if areas[big] > 0.0 else Vector3.ZERO}
+	return _synthetic_regions[key]
+
+var _synthetic_regions := {}              # "id/layer" -> synthetic_region() result
+
+
+## Change one picture setting (see PictureSettings.RANGES); saved shortly after.
+func set_picture(key: String, v: float) -> void:
+	picture.set_value(key, v)
+	apply_picture()
+	_save_picture_soon()
+
+
+func reset_picture() -> void:
+	picture.reset()
+	apply_picture()
+	_save_picture_soon()
+
+
+## Apply `picture` after changing it directly (without saving it).
+func apply_picture() -> void:
+	_apply_style()
+	settings_changed.emit()
+
+
+var _picture_save_pending := false
+
+func _save_picture_soon() -> void:
+	# Sliders fire on every step while dragged; write the file once per frame at most.
+	if not _picture_save_pending:
+		_picture_save_pending = true
+		(func() -> void:
+			_picture_save_pending = false
+			picture.save_file()).call_deferred()
 
 
 func set_animate(on: bool) -> void:
