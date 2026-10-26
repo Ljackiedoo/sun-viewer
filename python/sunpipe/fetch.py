@@ -10,13 +10,16 @@ Two sources, both public and without registration:
 * Fallback magnetogram when NSO is unreachable: SDO/HMI synoptic Br maps,
   one per Carrington rotation, JSOC: https://jsoc1.stanford.edu/data/hmi/synoptic/
 
-Every request is retried (_RETRIES) with a pause. A host that cannot even be
-reached is remembered as down for the rest of the run, so later requests fail
-at once (SourceUnavailable) instead of each waiting for the connect timeout.
+Every request is retried (_RETRIES) with a pause. A host that still does not
+answer is remembered as down for DOWN_HOLD_S, also by later builds (the marks
+are kept in <cache>/down_hosts.json, see remember_down_hosts), so requests to
+it fail at once (SourceUnavailable) and callers switch to their alternative
+instead of each waiting for the connect timeout again.
 
 Swap this module out (e.g. for sunpy.net.Fido or HMI synoptic maps from JSOC)
 without touching the rest of the pipeline: callers only need a local path.
 """
+import json
 import re
 import threading
 import time
@@ -34,7 +37,9 @@ _TIMEOUT = 60
 _RETRIES = 3
 _RETRY_PAUSE_S = (2.0, 6.0)          # before the 2nd and the 3rd attempt
 _HEADERS = {"User-Agent": "sun-viewer-pipeline/1.0 (research visualisation)"}
-_down_hosts: set[str] = set()
+DOWN_HOLD_S = 3600.0                 # a host that did not answer is skipped this long
+_down_hosts: dict[str, float] = {}   # host -> unix time it was given up on
+_down_file: Path | None = None
 _down_lock = threading.Lock()
 
 
@@ -46,17 +51,56 @@ class SourceUnavailable(RuntimeError):
     """A data server did not answer (down, blocked or offline), even after retries."""
 
 
+def remember_down_hosts(cache_dir: Path) -> None:
+    """
+    Share down-host marks with other runs through <cache_dir>/down_hosts.json:
+    the viewer starts one pipeline process per download, and the second one
+    should not wait for a server the first one already gave up on.
+    """
+    global _down_file
+    _down_file = cache_dir / "down_hosts.json"
+    try:
+        marks = json.loads(_down_file.read_text())
+    except (OSError, ValueError):
+        marks = {}
+    now = time.time()
+    with _down_lock:
+        _down_hosts.update({h: float(t) for h, t in marks.items() if now - float(t) < DOWN_HOLD_S})
+
+
+def _save_down_hosts() -> None:
+    """Write the marks (caller holds _down_lock). Best effort: a failure only costs waiting time."""
+    if _down_file is None:
+        return
+    try:
+        _down_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _down_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(_down_hosts, indent=1))
+        tmp.replace(_down_file)
+    except OSError:
+        pass
+
+
 def _get(url: str) -> bytes:
     host = urllib.parse.urlparse(url).netloc
     with _down_lock:
-        if host in _down_hosts:
-            raise SourceUnavailable(f"{host} is not answering (gave up earlier in this run)")
+        since = _down_hosts.get(host)
+        if since is not None:
+            age = time.time() - since
+            if age < DOWN_HOLD_S:
+                raise SourceUnavailable(f"{host} did not answer {age / 60:.0f} min ago; "
+                                        f"not trying it again for {(DOWN_HOLD_S - age) / 60:.0f} min")
     req = urllib.request.Request(url, headers=_HEADERS)
     err: Exception | None = None
     for attempt in range(_RETRIES):
         try:
             with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
-                return resp.read()
+                data = resp.read()
+            if since is not None:                 # an expired mark: the host is back
+                with _down_lock:
+                    _down_hosts.pop(host, None)
+                    _save_down_hosts()
+            return data
         except urllib.error.HTTPError as exc:
             if exc.code < 500 or attempt == _RETRIES - 1:
                 raise                     # 404 etc. is an answer, not a failure to retry
@@ -67,8 +111,10 @@ def _get(url: str) -> bytes:
             print(f"  {host}: no answer ({_reason(err)}), trying again", flush=True)
             time.sleep(_RETRY_PAUSE_S[attempt])
     with _down_lock:
-        _down_hosts.add(host)
-    raise SourceUnavailable(f"{host} is not answering ({_reason(err)})") from err
+        _down_hosts[host] = time.time()
+        _save_down_hosts()
+    raise SourceUnavailable(f"{host} is not answering ({_reason(err)}); "
+                            f"using alternatives for the next {DOWN_HOLD_S / 60:.0f} min") from err
 
 
 def _reason(exc: Exception) -> str:

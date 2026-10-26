@@ -165,6 +165,8 @@ def main(argv=None) -> int:
         cfg.euv.fill_cadence_days = 6.0
     args.out.mkdir(parents=True, exist_ok=True)
     warnings.simplefilter("ignore")
+    from sunpipe import fetch
+    fetch.remember_down_hosts(cfg.cache_dir)     # servers an earlier run gave up on
 
     failures = 0
     for n, t in enumerate(times):
