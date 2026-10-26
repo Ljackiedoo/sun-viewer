@@ -18,6 +18,7 @@ const MUTED := Color(0.62, 0.64, 0.7)
 const FONT := 19
 const SMALL := 15
 const EARTH_FIELD_G := 0.5        # Earth's surface field, for comparisons
+const EVENT_SNAPSHOT_HOURS := 3.0 # a snapshot this close to an event counts as "its" snapshot
 const MONTHS := ["January", "February", "March", "April", "May", "June", "July", "August",
 	"September", "October", "November", "December"]
 
@@ -67,6 +68,13 @@ var _date_initialised := false
 var _layer_group := ButtonGroup.new()
 var _section_setters := {}    # title -> Callable(open: bool)
 var _synthetic_note: Label
+var _regions_check: CheckButton
+var _event_hint: Label
+var _event: Dictionary = {}   # the event in the box
+var _event_get: Button        # "Download the snapshot of ..." in the event box
+var _events_box: VBoxContainer
+var _focus_after_show: Dictionary = {}   # event to turn to once its snapshot is shown
+var _event_download := false  # the running download was started from an event
 var _picture_sliders := {}    # PictureSettings key -> HSlider
 var _picture_explore: VBoxContainer
 var _picture_powerful: VBoxContainer
@@ -132,9 +140,19 @@ func _build() -> void:
 	_time_label = _label("", SMALL, MUTED)
 	date_box.add_child(_time_label)
 	_event_box = _card(outer, Color(1.0, 0.55, 0.2, 0.14))
+	var event_v := VBoxContainer.new()
+	event_v.add_theme_constant_override("separation", 2)
+	event_v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_event_box.add_child(event_v)
 	_event_label = _label("", FONT, TEXT, true)
-	_event_box.add_child(_event_label)
+	event_v.add_child(_event_label)
+	_event_hint = _label("Click to see where on the Sun  ›", SMALL, ACCENT)
+	event_v.add_child(_event_hint)
+	_event_get = _button(event_v, "", func(): _download_event(_event))
+	_event_get.visible = false
 	_event_box.visible = false
+	_event_box.mouse_filter = Control.MOUSE_FILTER_STOP
+	_event_box.gui_input.connect(_on_event_box_input)
 
 	# Scrolling body.
 	var scroll := ScrollContainer.new()
@@ -150,6 +168,7 @@ func _build() -> void:
 	_build_layers(_section(body, "What you see", true))
 	_build_field(_section(body, "Magnetic field", true))
 	_build_time(_section(body, "Time", true))
+	_events_box = _section(body, "Notable events", false)
 	_build_tools(_section(body, "More tools", false))
 	_build_settings(_section(body, "Settings", false))
 	_build_picture(_section(body, "Picture", false))
@@ -261,6 +280,8 @@ func _build_tools(box: VBoxContainer) -> void:
 	_toggle(box, "synthetic", sun.show_synthetic, show_filled)
 	_synthetic_note = _label("", SMALL, ACCENT, true)
 	box.add_child(_synthetic_note)
+	var regions := _toggle(box, "regions", sun.show_regions, sun.set_show_regions)
+	_regions_check = regions.get_child(0).get_child(0)
 	var show_ss := func(on: bool) -> void:
 		sun.set_source_surface(on, sun.source_opacity, sun.source_hcs_only)
 	_toggle(box, "source_surface", sun.source_surface.visible, show_ss)
@@ -322,6 +343,7 @@ func _build_picture(box: VBoxContainer) -> void:
 	_picture_slider(_picture_explore, "glow", "Glow")
 	_picture_slider(_picture_explore, "saturation", "Colour strength")
 	_picture_slider(_picture_explore, "clouds", "Clouds")
+	_picture_slider(_picture_explore, "corona", "Glow around the Sun")
 	_picture_powerful = VBoxContainer.new()
 	_picture_explore.add_child(_picture_powerful)
 	_picture_slider(_picture_powerful, "relief", "Surface relief")
@@ -440,6 +462,13 @@ func _build_legend(parent: Control) -> void:
 func _on_snapshot_shown(s: Snapshot) -> void:
 	_rebuild_cards()
 	_update_date(s)
+	if not _focus_after_show.is_empty() and not LayerInfo.events_near(s.unix_time, 1.0).is_empty():
+		var dir := app.sun.event_direction(_focus_after_show)
+		_focus_after_show = {}
+		if dir != Vector3.ZERO:
+			if not app.sun.show_regions:
+				app.sun.set_show_regions(true)
+			app.turn_sun_to(dir, true)
 	if not app.playing:
 		_update_synthetic_note()          # reads the mask (~0.1 s): not during playback
 	if not _date_initialised:
@@ -521,11 +550,103 @@ func _update_date(s: Snapshot) -> void:
 		app.current_index + 1, n]
 	var events := LayerInfo.events_near(s.unix_time, 1.0)
 	_event_box.visible = not events.is_empty()
+	_event = events[0] if not events.is_empty() else {}
 	if not events.is_empty():
 		var e: Dictionary = events[0]
+		_event_hint.visible = e.has("where")
+		_update_event_get()
+		_event_box.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if e.has("where") else Control.CURSOR_ARROW
 		var et := Time.get_unix_time_from_datetime_string(e["time"])
 		var when := "Today" if absf(et - s.unix_time) < 43200 else ("Tomorrow" if et > s.unix_time else "Yesterday")
 		_event_label.text = "%s: %s" % [when, e["text"]]
+
+
+## Clicking the event box turns the Sun so the event's place faces you and
+## switches the region labels on, so the spot is marked.
+func _on_event_box_input(ev: InputEvent) -> void:
+	if not (ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT):
+		return
+	var dir := app.sun.event_direction(_event) if not _event.is_empty() else Vector3.ZERO
+	if dir == Vector3.ZERO:
+		return
+	if not app.sun.show_regions:
+		app.sun.set_show_regions(true)
+	app.turn_sun_to(dir, true)
+
+
+## Index of the library snapshot nearest an event if it is within `hours`, else -1.
+func _event_snapshot(e: Dictionary, hours := EVENT_SNAPSHOT_HOURS) -> int:
+	var t := Time.get_unix_time_from_datetime_string(e["time"])
+	var i := app.library.nearest_index(t)
+	if i >= 0 and absf(app.library.snapshots[i].unix_time - t) <= hours * 3600.0:
+		return i
+	return -1
+
+
+## The event's time rounded to the full hour (unix seconds): the snapshot to build.
+func _event_build_unix(e: Dictionary) -> int:
+	return roundi(Time.get_unix_time_from_datetime_string(e["time"]) / 3600.0) * 3600
+
+
+func _update_event_get() -> void:
+	var missing := not _event.is_empty() and _event_snapshot(_event) < 0
+	_event_get.visible = missing
+	if missing:
+		var dt := Time.get_datetime_dict_from_unix_time(_event_build_unix(_event))
+		_event_get.text = "Download the snapshot of %d %s, %02d:00 UT (about 1 minute)" % [
+			dt["day"], MONTHS[dt["month"] - 1].substr(0, 3), dt["hour"]]
+		_event_get.disabled = app.runner.is_running()
+
+
+## Build the snapshot at an event's time; when it is shown, turn to the event.
+func _download_event(e: Dictionary) -> void:
+	if e.is_empty() or app.runner.is_running():
+		return
+	_log.clear()
+	_event_download = true
+	_focus_after_show = e
+	var start := Time.get_datetime_string_from_unix_time(_event_build_unix(e)).substr(0, 16)
+	if app.runner.build(start, 1, 24.0, false, false) != OK:
+		_event_download = false
+		_focus_after_show = {}
+	_update_event_get()
+	_refresh_events()
+
+
+## Go to the snapshot nearest an event (within a day) and turn the Sun to the event.
+func _show_event(e: Dictionary) -> void:
+	var i := _event_snapshot(e, 24.0)
+	if i < 0:
+		return
+	_focus_after_show = e
+	if i == app.current_index and app.current_snapshot() != null and app.current_snapshot().is_loaded:
+		_on_snapshot_shown(app.current_snapshot())
+	else:
+		app.select_snapshot(i)
+
+
+## The "Notable events" list: every known event, with Show or Download.
+func _refresh_events() -> void:
+	if _events_box == null:
+		return
+	for c in _events_box.get_children():
+		c.queue_free()
+	_events_box.add_child(_label("Moments worth seeing. Show goes to the nearest snapshot and turns "
+		+ "the Sun to the spot; Download fetches a snapshot at the moment itself (about 1 minute).",
+		SMALL, MUTED, true))
+	for e in LayerInfo.EVENTS:
+		var row := HBoxContainer.new()
+		_events_box.add_child(row)
+		var dt := Time.get_datetime_dict_from_unix_time(int(Time.get_unix_time_from_datetime_string(e["time"])))
+		var l := _label("%d %s %d  ·  %s" % [dt["day"], MONTHS[dt["month"] - 1].substr(0, 3), dt["year"], e["label"]],
+			FONT - 1, TEXT)
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(l)
+		if _event_snapshot(e, 24.0) >= 0:
+			_button(row, "Show", func(): _show_event(e))
+		if _event_snapshot(e) < 0:
+			var b := _button(row, "Download", func(): _download_event(e))
+			b.disabled = app.runner.is_running()
 
 
 func _on_current_changed(index: int) -> void:
@@ -543,6 +664,7 @@ func _on_current_changed(index: int) -> void:
 
 
 func _refresh_snapshot_list() -> void:
+	_refresh_events()
 	_updating = true
 	_snapshot_list.clear()
 	for s in app.library.snapshots:
@@ -562,6 +684,7 @@ func _sync_view() -> void:
 	_science_box.visible = not explore
 	_picture_explore.visible = explore
 	_picture_science_note.visible = not explore
+	_regions_check.set_pressed_no_signal(app.sun.show_regions)
 	_picture_powerful.visible = app.sun.quality == SunSystem.Quality.POWERFUL
 	for key in _picture_sliders:
 		_picture_sliders[key].set_value_no_signal(app.sun.picture.value(key))
@@ -713,10 +836,19 @@ func _set_building(on: bool) -> void:
 func _on_build_progress(f: float, msg: String) -> void:
 	_progress.value = f
 	_status.text = msg
+	if _event_download:
+		_event_get.text = "Downloading… %d %%" % roundi(100.0 * f)
 
 
 func _on_build_finished(ok: bool) -> void:
 	_set_building(false)
+	var from_event := _event_download
+	_event_download = false
+	_update_event_get()
+	_refresh_events()
+	if from_event and not ok:
+		_focus_after_show = {}
+		_event_get.text = "Download failed; see Get new data → Show technical log"
 	_status.text = "Done. The new snapshots are on the timeline." if ok else "Something went wrong; see the technical log."
 
 

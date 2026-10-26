@@ -22,6 +22,7 @@ extends Node3D
 ##   --no-panel              hide the desktop panel (clean figures)
 ##   --picture=glow:0,contrast:1   picture settings for this run (not saved; keys in picture_settings.gd)
 ##   --synthetic             show regions filled by texture synthesis
+##   --regions               label interesting regions (active regions, coronal holes, events)
 ##   --play                  start time playback
 ##   --frames=<n>            frames to wait before --screenshot (default 40)
 ##   --stats                 print frame rate and playback state every second
@@ -373,6 +374,8 @@ func _apply_view_args() -> void:
 		sun.show_depth = false
 	if _args.has("synthetic"):
 		sun.set_show_synthetic(true)
+	if _args.has("regions"):
+		sun.set_show_regions(true)
 	if _args.has("picture"):
 		for pair in str(_args["picture"]).split(",", false):
 			var kv := pair.split(":")
@@ -452,13 +455,17 @@ func reset_sun() -> void:
 
 ## Turn the Sun smoothly so that a Carrington direction faces the viewer
 ## (e.g. the filled-in polar cap, which is never visible from Earth's side).
-func turn_sun_to(carrington_dir: Vector3) -> void:
+## Unless `centre`, a direction that is already in view is left alone.
+func turn_sun_to(carrington_dir: Vector3, centre := false) -> void:
 	var cam := get_viewport().get_camera_3d()
 	if cam == null or carrington_dir == Vector3.ZERO:
 		return
-	var from := (sun.carrington.global_basis * carrington_dir).normalized()
+	# Aim with the shown snapshot's final orientation: a snapshot change is still
+	# rotating the Orientation node towards it for a moment.
+	var orient := Basis(SunSystem.orientation_for(sun.snapshot)) if sun.snapshot != null else sun.orientation_node.basis
+	var from := (sun.global_basis * orient * sun.carrington.basis * carrington_dir).normalized()
 	var to := (cam.global_position - sun.global_position).normalized()
-	if from.dot(to) > 0.7:
+	if from.dot(to) > (0.9999 if centre else 0.7):
 		return                          # already in view
 	var turn := Quaternion(cam.global_basis.y, PI) if from.dot(to) < -0.999 else Quaternion(from, to)
 	var start := sun.global_transform

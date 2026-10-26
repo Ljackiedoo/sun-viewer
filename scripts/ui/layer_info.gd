@@ -77,16 +77,27 @@ const FEATURES := {
 		"Colours each area by how many days lie between its image and the date shown. We only see one side of the Sun at a time, so the far side comes from older or newer images."],
 	"synthetic": ["Show filled-in areas",
 		"No spacecraft saw these areas (usually around a pole). They were filled with texture from nearby, guided by the magnetic model."],
+	"regions": ["Interesting regions",
+		"Labels on the Sun: active regions (strong magnetic field, where flares start), coronal "
+		+ "holes (where the fast solar wind escapes) and the day's event. Found automatically in "
+		+ "each snapshot."],
 	"source_surface": ["Source surface",
 		"A sphere at 2.5 solar radii. Beyond it, the model assumes the field points straight out."],
 }
 
 ## Notable events in the shipped period, shown when the timeline is nearby.
+## "where": flare position as reported by NOAA, in degrees west of the central
+## meridian (as seen from Earth) and latitude (Regions.event_position turns it
+## into Carrington coordinates); "label": the short marker text on the Sun.
 const EVENTS := [
-	{"time": "2017-09-04T20:33:00", "text": "A strong flare (class M5.5) goes off in the large active region near the centre."},
-	{"time": "2017-09-06T11:53:00", "text": "The largest flare of the 2008–2019 solar cycle (class X9.3) goes off in the region right of centre."},
-	{"time": "2017-09-10T16:06:00", "text": "Another very large flare (X8.2) goes off at the right edge as the region turns out of view."},
-	{"time": "2019-07-02T19:24:00", "text": "Total solar eclipse over Chile and Argentina. The Sun is close to the quiet minimum of its 11-year cycle."},
+	{"time": "2017-09-04T20:33:00", "label": "M5.5 flare", "where": Vector2(11, -10),
+		"text": "A strong flare (class M5.5) goes off in the large active region near the centre."},
+	{"time": "2017-09-06T11:53:00", "label": "X9.3 flare", "where": Vector2(34, -9),
+		"text": "The largest flare of the 2008–2019 solar cycle (class X9.3) goes off in the region right of centre."},
+	{"time": "2017-09-10T16:06:00", "label": "X8.2 flare", "where": Vector2(88, -8),
+		"text": "Another very large flare (X8.2) goes off at the right edge as the region turns out of view."},
+	{"time": "2019-07-02T19:24:00", "label": "Total eclipse",
+		"text": "Total solar eclipse over Chile and Argentina. The Sun is close to the quiet minimum of its 11-year cycle."},
 ]
 
 
