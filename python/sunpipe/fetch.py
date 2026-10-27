@@ -231,9 +231,39 @@ def _aia_is_good(path: Path) -> bool:
         return False
 
 
+# Archive exports through the VSO (e.g. sdo7.nascom.nasa.gov/cgi-bin/drms_export.cgi)
+# prepare the whole file before sending its first byte: ~100 s for one
+# full-resolution AIA image (measured Oct 2026), past parfive's default of 90 s
+# without data. So sunpy downloads may stay silent this long.
+FIDO_READ_TIMEOUT_S = 600.0
+FIDO_CONNECTIONS = 4
+
+
+def fido_fetch(*queries, path: str):
+    """
+    sunpy Fido.fetch with FIDO_READ_TIMEOUT_S and one retry of failed files
+    (parfive reports failures in `.errors` instead of raising).
+    """
+    import aiohttp
+    import parfive
+    from sunpy.net import Fido
+
+    def downloader():
+        cfg = parfive.SessionConfig(file_progress=False,
+                                    timeouts=aiohttp.ClientTimeout(total=0, sock_read=FIDO_READ_TIMEOUT_S))
+        return parfive.Downloader(max_conn=FIDO_CONNECTIONS, progress=False, config=cfg)
+
+    files = Fido.fetch(*queries, path=path, downloader=downloader())
+    if files.errors:
+        print(f"  {len(files.errors)} download(s) failed, trying once more", flush=True)
+        files = Fido.fetch(files, path=path, downloader=downloader())
+    return files
+
+
 def prefetch_aia_full(t: datetime, wavelengths, cache_dir: Path, window_minutes: int = 2) -> None:
     """
-    Download the full-resolution images of several channels in one VSO query.
+    Download the full-resolution images of several channels in one VSO query,
+    in parallel (each export takes the server ~100 s to prepare).
     Call from the main thread: Fido runs its own asyncio loop and does not
     work from worker threads. Failures are silent (fetch_aia_full reports them).
     """
@@ -254,15 +284,19 @@ def prefetch_aia_full(t: datetime, wavelengths, cache_dir: Path, window_minutes:
         res = Fido.search(a.Time(t - window, t + window), a.Instrument.aia, wl_attr)
         tmp = cache_dir / "aia_full" / "incoming"
         tmp.mkdir(parents=True, exist_ok=True)
-        for block, wl in zip(res, todo):
-            if len(block) == 0:
-                continue
-            files = Fido.fetch(block[:1], path=str(tmp / "{file}"), progress=False)
-            for f in files:
-                p = Path(f)
-                folder = cache_dir / "aia_full" / f"{wl:04d}"
-                folder.mkdir(parents=True, exist_ok=True)
-                p.replace(folder / f"aia_{wl}A_{t:%Y_%m_%dT%H_%M}_{p.name}")
+        blocks = [block[:1] for block in res if len(block) > 0]
+        if not blocks:
+            return
+        files = fido_fetch(*blocks, path=str(tmp / "{file}"))
+    for f in files:
+        # VSO names carry the channel, e.g. aia.lev1.171A_2024_05_10T11_58_09.35Z.image_lev1.fits
+        p = Path(f)
+        wl = next((w for w in todo if re.search(rf"(?<!\d){w}a[_.]", p.name.lower())), None)
+        if wl is None:
+            continue
+        folder = cache_dir / "aia_full" / f"{wl:04d}"
+        folder.mkdir(parents=True, exist_ok=True)
+        p.replace(folder / f"aia_{wl}A_{t:%Y_%m_%dT%H_%M}_{p.name}")
 
 
 def fetch_aia_full(t: datetime, wavelength: int, cache_dir: Path, window_minutes: int = 2) -> Path:
@@ -293,7 +327,7 @@ def fetch_aia_full(t: datetime, wavelength: int, cache_dir: Path, window_minutes
     folder.mkdir(parents=True, exist_ok=True)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        files = Fido.fetch(res[0][:1], path=str(folder / "{file}"), progress=False)
+        files = fido_fetch(res[0][:1], path=str(folder / "{file}"))
     if not files:
         raise DataNotFound(f"Download of full-resolution AIA {wavelength} near {t:%Y-%m-%d %H:%M} failed")
     # Name it after the requested time so the cache lookup above finds it.

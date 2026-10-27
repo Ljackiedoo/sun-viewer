@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import sunpy.map
 
-from .fetch import DataNotFound
+from .fetch import DataNotFound, fido_fetch
 
 # AIA channel -> FSI channel.
 FSI_CHANNEL = {171: 174, 193: 174, 304: 304}
@@ -76,7 +76,7 @@ def fetch_eui(t: datetime, wavelength: int, cache_dir: Path, window_minutes: int
     folder.mkdir(parents=True, exist_ok=True)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        files = Fido.fetch(table[i:i + 1], path=str(folder / "{file}"), progress=False)
+        files = fido_fetch(table[i:i + 1], path=str(folder / "{file}"))
     if not files:
         raise DataNotFound(f"Download of EUI/FSI {channel} near {t:%Y-%m-%d %H:%M} failed")
     return Path(files[0])
