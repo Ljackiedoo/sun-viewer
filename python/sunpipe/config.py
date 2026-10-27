@@ -109,3 +109,6 @@ class PipelineConfig:
     fieldlines: FieldLineConfig = field(default_factory=FieldLineConfig)
     grid: FieldGridConfig = field(default_factory=FieldGridConfig)
     magnetogram: MagnetogramConfig = field(default_factory=MagnetogramConfig)
+    # How much was built: "data_saver" (--quick: fewer far-side images and
+    # field lines), "standard", or "extra_sharp" (--hires). Recorded in the manifest.
+    mode: str = "standard"

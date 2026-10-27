@@ -80,6 +80,7 @@ def build_one(t: datetime, out_root: Path, cfg: PipelineConfig, stage: P.Stage) 
             "distance_au": float(sun.earth_distance(t).to_value(u.AU)),
         },
         "carrington_rotation": float(sun.carrington_rotation_number(t)),
+        "build": {"mode": cfg.mode},
         "magnetogram": {"source": mag_source, "file": mag_path.name,
                         "time": br_map.date.isot},
         "pfss": {"solver": "sunkit-magex finite-difference",
@@ -154,11 +155,13 @@ def main(argv=None) -> int:
     if args.no_solo:
         cfg.euv.solar_orbiter = False
     if args.hires:
+        cfg.mode = "extra_sharp"
         cfg.euv.hires = True
         cfg.euv.width, cfg.euv.height = 4096, 2048
     if args.rss:
         cfg.pfss.source_surface_radius = args.rss
     if args.quick:
+        cfg.mode = "data_saver" if not args.hires else cfg.mode
         cfg.fieldlines.n_uniform_seeds = 150
         cfg.fieldlines.n_flux_weighted_seeds = 150
         cfg.fieldlines.n_source_surface_seeds = 60

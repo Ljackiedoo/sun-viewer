@@ -73,6 +73,32 @@ func label() -> String:
 	return time_string.replace("T", " ").substr(0, 16) + " UT"
 
 
+## How the snapshot was built: "data_saver", "standard" or "extra_sharp".
+## Newer manifests say so ("build"); older ones are recognised by their
+## settings (extra sharp: hires; data saver: far-side images only every 6 days).
+func mode() -> String:
+	if manifest.has("build"):
+		return str(manifest["build"].get("mode", "standard"))
+	var euv: Dictionary = manifest.get("euv", {})
+	if euv.get("hires", false):
+		return "extra_sharp"
+	if float(euv.get("fill_cadence_days", 2.0)) >= 6.0:
+		return "data_saver"
+	return "standard"
+
+
+const MODE_NAMES := {"data_saver": "Data saver", "standard": "Standard", "extra_sharp": "Extra sharp"}
+
+
+func mode_name() -> String:
+	return MODE_NAMES.get(mode(), "Standard")
+
+
+## Downloaded through the viewer (user://), not shipped with it.
+func is_downloaded() -> bool:
+	return dir.begins_with("user://") or dir.begins_with(OS.get_user_data_dir())
+
+
 func summary() -> String:
 	var fl: Dictionary = manifest["fieldlines"]
 	return "%s\nCarrington rotation %.2f   L0 %.1f°   B0 %+.2f°\nPFSS rss = %.2f R☉   %d lines (%d open)\nMagnetogram: %s" % [

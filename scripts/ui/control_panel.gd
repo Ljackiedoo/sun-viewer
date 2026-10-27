@@ -57,7 +57,11 @@ var _log_toggle: CheckButton
 var _corona_toggle: Control
 var _clouds_toggle: Control
 var _science_box: VBoxContainer
-var _snapshot_list: ItemList
+var _library_box: VBoxContainer     # Snapshots section: one card per series
+var _series_open := {}              # series key -> unfolded?
+var _day_buttons := {}              # snapshot index -> its day button
+var _day_group := ButtonGroup.new()
+var _library_top := ""             # key of the series whose card is on top
 var _progress: ProgressBar
 var _status: Label
 var _log: RichTextLabel
@@ -168,6 +172,7 @@ func _build() -> void:
 	_build_layers(_section(body, "What you see", true))
 	_build_field(_section(body, "Magnetic field", true))
 	_build_time(_section(body, "Time", true))
+	_library_box = _section(body, "Snapshots", true)
 	_events_box = _section(body, "Notable events", false)
 	_build_tools(_section(body, "More tools", false))
 	_build_settings(_section(body, "Settings", false))
@@ -316,11 +321,6 @@ func _build_settings(box: VBoxContainer) -> void:
 			app.sun.line_options.show_seed_kinds[k] = on
 			app.sun.rebuild_field_lines())
 		grid.add_child(c)
-	box.add_child(_label("Snapshots", FONT, TEXT))
-	_snapshot_list = ItemList.new()
-	_snapshot_list.custom_minimum_size.y = 200
-	_snapshot_list.item_selected.connect(func(i): if not _updating: app.select_snapshot(i))
-	box.add_child(_snapshot_list)
 
 
 ## Sliders for how the picture looks (SunSystem.picture). Brightness works in
@@ -404,7 +404,7 @@ func _build_data(box: VBoxContainer) -> void:
 		st.changed.connect(_update_summary)
 
 	_quick = CheckButton.new()
-	_quick.text = "Quick preview (fewer field lines)"
+	_quick.text = "Data saver (fewer images and field lines; faster)"
 	_quick.toggled.connect(func(_on): _update_summary())
 	box.add_child(_quick)
 	_hires = CheckButton.new()
@@ -550,8 +550,11 @@ func _update_date(s: Snapshot) -> void:
 	var dt := Time.get_datetime_dict_from_unix_time(int(s.unix_time))
 	_date_label.text = "%d %s %d" % [dt["day"], MONTHS[dt["month"] - 1], dt["year"]]
 	var n := app.library.snapshots.size()
-	_time_label.text = "%02d:%02d UT  ·  snapshot %d of %d" % [dt["hour"], dt["minute"],
-		app.current_index + 1, n]
+	var where := "snapshot %d of %d" % [app.current_index + 1, n]
+	for se in _library_series():
+		if app.current_index >= se[0] and app.current_index <= se[1] and se[1] > se[0]:
+			where = "day %d of %d in this series" % [app.current_index - se[0] + 1, se[1] - se[0] + 1]
+	_time_label.text = "%02d:%02d UT  ·  %s  ·  %s" % [dt["hour"], dt["minute"], s.mode_name(), where]
 	var events := LayerInfo.events_near(s.unix_time, 1.0)
 	_event_box.visible = not events.is_empty()
 	_event = events[0] if not events.is_empty() else {}
@@ -659,22 +662,200 @@ func _on_current_changed(index: int) -> void:
 	_timeline.max_value = maxi(n - 1, 0)
 	_timeline.editable = n > 1
 	_timeline.value = index
-	if index >= 0 and index < _snapshot_list.item_count:
-		_snapshot_list.select(index)
+	if _day_buttons.has(index):
+		_day_buttons[index].set_pressed_no_signal(true)
+	var key := _series_key_of(index)
+	if key != "" and (key != _library_top or not _series_open.get(key, false)):
+		_series_open[key] = true          # unfold the series being shown and put it on top
+		_refresh_snapshot_list.call_deferred()
 	var s := app.current_snapshot()
 	if s != null:
 		_update_date(s)
 	_updating = false
 
 
+## The Snapshots section: the library grouped into series (snapshots with no
+## gap longer than the playback gap), newest series first. Each series is a
+## card with its dates, cadence, build mode, events and a Play button; its
+## days are buttons, unfolded only for the series being looked at.
 func _refresh_snapshot_list() -> void:
 	_refresh_events()
-	_updating = true
-	_snapshot_list.clear()
-	for s in app.library.snapshots:
-		_snapshot_list.add_item(s.label() + ("   (downloaded)" if s.dir.begins_with("user://") else ""))
-	_updating = false
+	if _library_box == null:
+		return
+	for c in _library_box.get_children():
+		c.queue_free()
+	_day_buttons.clear()
+	_day_group = ButtonGroup.new()
+	var series := _library_series()
+	if series.is_empty():
+		_library_box.add_child(_label("No snapshots yet: get some under Get new data.", SMALL, MUTED, true))
+		return
+	_library_box.add_child(_label("Grouped into series of days in a row. Pick a day, or play a "
+		+ "whole series.", SMALL, MUTED, true))
+	var current_key := _series_key_of(app.current_index)
+	_library_top = current_key
+	if current_key != "" and not _series_open.has(current_key):
+		_series_open[current_key] = true
+	# The series on screen first, then the others, newest first.
+	var order := []
+	for k in range(series.size() - 1, -1, -1):
+		var on_screen: bool = app.current_index >= series[k][0] and app.current_index <= series[k][1]
+		if on_screen:
+			order.push_front(series[k])
+		else:
+			order.append(series[k])
+	for se in order:
+		_add_series_card(se[0], se[1])
 	_on_current_changed(app.current_index)
+
+
+## [lo, hi] index pairs of the library's series, oldest first.
+func _library_series() -> Array:
+	var out := []
+	var snaps := app.library.snapshots
+	var gap := app.MAX_PLAY_GAP_DAYS * 86400.0
+	var lo := 0
+	for i in snaps.size():
+		if i == snaps.size() - 1 or snaps[i + 1].unix_time - snaps[i].unix_time > gap:
+			out.append([lo, i])
+			lo = i + 1
+	return out
+
+
+func _series_key_of(index: int) -> String:
+	for se in _library_series():
+		if index >= se[0] and index <= se[1]:
+			return app.library.snapshots[se[0]].id
+	return ""
+
+
+func _add_series_card(lo: int, hi: int) -> void:
+	var snaps := app.library.snapshots
+	var first: Snapshot = snaps[lo]
+	var last: Snapshot = snaps[hi]
+	var key := first.id
+	var open: bool = _series_open.get(key, false)
+	var card := _card(_library_box, Color(1, 1, 1, 0.045))
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 4)
+	card.add_child(v)
+
+	var head := HBoxContainer.new()
+	v.add_child(head)
+	var title := Button.new()
+	title.flat = true
+	title.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	title.text = ("▾  " if open else "▸  ") + _series_title(first, last)
+	title.add_theme_font_size_override("font_size", FONT + 1)
+	title.add_theme_color_override("font_color", ACCENT)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.pressed.connect(func() -> void:
+		_series_open[key] = not open
+		_refresh_snapshot_list.call_deferred())
+	head.add_child(title)
+	if hi > lo:
+		_button(head, "▶  Play", func() -> void:
+			app.set_range(lo, hi)
+			app.set_playing(true))
+
+	var n := hi - lo + 1
+	var facts := ["%d snapshot%s" % [n, "" if n == 1 else "s"]]
+	if n > 1:
+		facts.append(_cadence(lo, hi))
+	facts.append(_modes_summary(lo, hi))
+	var downloaded := 0
+	for i in range(lo, hi + 1):
+		downloaded += 1 if snaps[i].is_downloaded() else 0
+	if downloaded == n:
+		facts.append("downloaded")
+	elif downloaded > 0:
+		facts.append("%d downloaded" % downloaded)
+	v.add_child(_label("  ·  ".join(facts), SMALL, MUTED, true))
+
+	var ev := []
+	var starred := {}         # index of the snapshot closest to each event
+	for e in LayerInfo.EVENTS:
+		var t := Time.get_unix_time_from_datetime_string(e["time"])
+		if t >= first.unix_time - 86400.0 and t <= last.unix_time + 86400.0:
+			var dt := Time.get_datetime_dict_from_unix_time(int(t))
+			ev.append("%s %d %s" % [e["label"], dt["day"], MONTHS[dt["month"] - 1].substr(0, 3)])
+			var best := lo
+			for i in range(lo, hi + 1):
+				if absf(snaps[i].unix_time - t) < absf(snaps[best].unix_time - t):
+					best = i
+			starred[best] = true
+	if not ev.is_empty():
+		v.add_child(_label("★ " + "  ·  ".join(ev), SMALL, ACCENT, true))
+
+	if not open:
+		return
+	var grid := GridContainer.new()
+	grid.columns = 3
+	grid.add_theme_constant_override("h_separation", 6)
+	grid.add_theme_constant_override("v_separation", 6)
+	v.add_child(grid)
+	for i in range(lo, hi + 1):
+		var s: Snapshot = snaps[i]
+		var dt := Time.get_datetime_dict_from_unix_time(int(s.unix_time))
+		var star := "★ " if starred.has(i) else ""
+		var b := Button.new()
+		b.toggle_mode = true
+		b.button_group = _day_group
+		b.text = "%s%d %s · %02d:%02d\n%s" % [star, dt["day"], MONTHS[dt["month"] - 1].substr(0, 3),
+			dt["hour"], dt["minute"], s.mode_name()]
+		b.tooltip_text = "%s, %s%s" % [s.label(), s.mode_name(), ", downloaded" if s.is_downloaded() else ""]
+		b.custom_minimum_size = Vector2(196, 58)
+		b.add_theme_font_size_override("font_size", SMALL + 1)
+		b.pressed.connect(func(): if not _updating: app.select_snapshot(i))
+		grid.add_child(b)
+		_day_buttons[i] = b
+
+
+## "3 – 10 Sep 2017", "28 Aug – 3 Sep 2017", "30 Dec 2017 – 2 Jan 2018" or "2 Jul 2019, 18:00 UT".
+func _series_title(first: Snapshot, last: Snapshot) -> String:
+	var a := Time.get_datetime_dict_from_unix_time(int(first.unix_time))
+	var b := Time.get_datetime_dict_from_unix_time(int(last.unix_time))
+	var ma: String = MONTHS[a["month"] - 1].substr(0, 3)
+	var mb: String = MONTHS[b["month"] - 1].substr(0, 3)
+	if first == last:
+		return "%d %s %d, %02d:%02d UT" % [a["day"], ma, a["year"], a["hour"], a["minute"]]
+	if a["year"] != b["year"]:
+		return "%d %s %d – %d %s %d" % [a["day"], ma, a["year"], b["day"], mb, b["year"]]
+	if a["month"] != b["month"]:
+		return "%d %s – %d %s %d" % [a["day"], ma, b["day"], mb, b["year"]]
+	if a["day"] == b["day"]:
+		return "%d %s %d, %02d:%02d – %02d:%02d UT" % [a["day"], ma, a["year"], a["hour"], a["minute"],
+			b["hour"], b["minute"]]
+	return "%d – %d %s %d" % [a["day"], b["day"], mb, b["year"]]
+
+
+## Typical spacing of a series, in words.
+func _cadence(lo: int, hi: int) -> String:
+	var gaps := []
+	for i in range(lo, hi):
+		gaps.append(roundi((app.library.snapshots[i + 1].unix_time - app.library.snapshots[i].unix_time) / 3600.0))
+	gaps.sort()
+	var h: int = gaps[gaps.size() / 2]
+	if h == 24:
+		return "one per day"
+	if h == 48:
+		return "every 2 days"
+	return ("every %d hours" % h) if h < 24 else ("every %.1f days" % (h / 24.0))
+
+
+## "Standard", or e.g. "6 Standard, 2 Extra sharp" when the series is mixed.
+func _modes_summary(lo: int, hi: int) -> String:
+	var count := {}
+	for i in range(lo, hi + 1):
+		var m: String = app.library.snapshots[i].mode_name()
+		count[m] = count.get(m, 0) + 1
+	if count.size() == 1:
+		return count.keys()[0]
+	var parts := []
+	for m in ["Data saver", "Standard", "Extra sharp"]:
+		if count.has(m):
+			parts.append("%d %s" % [count[m], m])
+	return ", ".join(parts)
 
 
 func _sync_view() -> void:
