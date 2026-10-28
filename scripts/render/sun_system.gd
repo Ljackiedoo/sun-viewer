@@ -49,8 +49,6 @@ const CORONA_RADIUS := 6.0
 const SHEET_OUTER_RADIUS := 4.0
 const PictureSettings := preload("res://scripts/render/picture_settings.gd")
 const Regions := preload("res://scripts/render/regions.gd")
-## Marker colours per Regions.Kind: active region, coronal hole, event.
-const REGION_COLORS := [Color(1.0, 0.86, 0.45), Color(0.45, 0.85, 1.0), Color(1.0, 0.45, 0.25)]
 const DEPTH_SCALE := 0.02                   ## R_sun: parallax depth of the darkest lanes at picture depth 1
 const CLOUD_SHADOW := 0.45                  ## shadow strength at the default cloud opacity
 
@@ -285,11 +283,6 @@ func show_blend(a: Snapshot, b: Snapshot, f: float) -> void:
 	var near := a if f < 0.5 else b
 	if _corona_source != near:
 		_apply_corona(near)
-
-
-## Leave playback mode (the next show_snapshot() also does this).
-func stop_blend() -> void:
-	_playing_pair = []
 
 
 ## Layers that must be on the GPU to show a snapshot in the current view.
@@ -594,68 +587,8 @@ func _update_regions() -> void:
 		return
 	if not _region_cache.has(snapshot.id):
 		_region_cache[snapshot.id] = Regions.find(snapshot)
-	for r in _region_cache[snapshot.id]:
-		_add_region_marker(r)
+	Regions.add_markers(_regions_node, _region_cache[snapshot.id], _line_mat, 0.0007 / metres_per_rsun)
 
-
-## A dot just above the surface, a short radial leader and a label above it.
-## The dot sits above the cloud layer; everything is hidden behind the Sun by
-## the depth test.
-func _add_region_marker(r: Dictionary) -> void:
-	var u := Regions.unit(r["lon"], r["lat"])
-	var col: Color = REGION_COLORS[r["kind"]]
-	var event: bool = r["kind"] == Regions.Kind.EVENT
-	var dot := MeshInstance3D.new()
-	var sphere := SphereMesh.new()
-	sphere.radius = 0.022 if event else 0.014
-	sphere.height = sphere.radius * 2.0
-	sphere.radial_segments = 12
-	sphere.rings = 6
-	dot.mesh = sphere
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.albedo_color = col * 2.0                   # HDR: the dot glows a little
-	dot.material_override = mat
-	dot.position = u * 1.03
-	dot.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_regions_node.add_child(dot)
-	var top := 1.24 if event else 1.18
-	var lead: Array[PackedVector3Array] = [PackedVector3Array([u * 1.03, u * (top - 0.05)])]
-	var line := MeshInstance3D.new()
-	line.mesh = FieldLineMesh.build_simple(lead, col)
-	line.material_override = _line_mat
-	_regions_node.add_child(line)
-	var label := Label3D.new()
-	label.text = "%s\n%s" % [r["title"], r["text"]]
-	label.position = u * top
-	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	label.font_size = 30 if event else 26
-	label.outline_size = 6
-	label.pixel_size = 0.0007 / metres_per_rsun
-	label.modulate = col.lerp(Color.WHITE, 0.6)
-	label.outline_modulate = Color(0, 0, 0, 0.7)
-	label.render_priority = 4
-	label.outline_render_priority = 3
-	_regions_node.add_child(label)
-	# A dark box behind the text (same billboard, drawn just before it): an
-	# infobox that stays readable over bright field lines.
-	var font: Font = label.font if label.font != null else ThemeDB.fallback_font
-	var size := font.get_multiline_string_size(label.text, HORIZONTAL_ALIGNMENT_CENTER, -1, label.font_size)
-	var quad := QuadMesh.new()
-	quad.size = (size + Vector2(28, 14)) * label.pixel_size
-	var box := MeshInstance3D.new()
-	box.mesh = quad
-	var bm := StandardMaterial3D.new()
-	bm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	bm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	bm.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-	bm.billboard_keep_scale = true          # like the Label3D: scale with the Sun
-	bm.albedo_color = Color(0.03, 0.035, 0.05, 0.72)
-	bm.render_priority = 2
-	box.material_override = bm
-	box.position = label.position
-	box.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_regions_node.add_child(box)
 
 var _regions_node: Node3D
 var _region_cache := {}                   # snapshot id -> Regions.find() result
@@ -734,10 +667,6 @@ func prebuild(s: Snapshot) -> void:
 		_prebuilding.erase(s.id)
 		prebuilt.emit(s)
 	_line_tasks.append(WorkerThreadPool.add_task(_build_task(s, done)))
-
-
-func has_prebuilt(s: Snapshot) -> bool:
-	return not _cached_meshes(s).is_empty()
 
 
 ## Drop cached meshes except those of the snapshots in `keep` (by id).

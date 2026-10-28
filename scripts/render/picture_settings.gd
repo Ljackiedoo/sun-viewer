@@ -42,13 +42,6 @@ func set_value(key: String, v: float) -> void:
 	values[key] = clampf(v, RANGES[key][1], RANGES[key][2])
 
 
-func is_default() -> bool:
-	for k in RANGES:
-		if not is_equal_approx(values[k], RANGES[k][0]):
-			return false
-	return true
-
-
 func load_file() -> void:
 	var cfg := ConfigFile.new()
 	if cfg.load(PATH) != OK:

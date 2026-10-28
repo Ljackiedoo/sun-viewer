@@ -9,8 +9,9 @@ extends RefCounted
 ##   coronal holes   connected areas of open field (PFSS) covering at least
 ##                   HOLE_MIN_FRACTION of the sphere, marked at their centre
 ##
-## Positions are Carrington (lon, lat) in degrees. Pure function of the
-## snapshot's images; ~0.1 s, so SunSystem caches the result per snapshot.
+## Positions are Carrington (lon, lat) in degrees. find() is a pure function
+## of the snapshot's images (~0.1 s, so SunSystem caches it per snapshot);
+## add_markers() draws the result: a dot, a leader line and a label each.
 
 const ACTIVE_MIN_G := 60.0
 const ACTIVE_SEPARATION_DEG := 20.0
@@ -23,6 +24,8 @@ const HOLE_MIN_FRACTION := 0.004
 const CARRINGTON_RATE := 360.0 / 27.2753
 
 enum Kind { ACTIVE, HOLE, EVENT }
+## Marker colours per Kind: active region, coronal hole, event.
+const COLORS := [Color(1.0, 0.86, 0.45), Color(0.45, 0.85, 1.0), Color(1.0, 0.45, 0.25)]
 
 
 ## [{kind, lon, lat, title, text}] for snapshot `s` (must be loaded).
@@ -54,6 +57,74 @@ static func event_position(s: Snapshot, e: Dictionary):
 	var days := (Time.get_unix_time_from_datetime_string(e["time"]) - s.unix_time) / 86400.0
 	var l0 := s.earth_view().x - CARRINGTON_RATE * days      # sub-Earth longitude at the event
 	return Vector2(fposmod(l0 + e["where"].x, 360.0), e["where"].y)
+
+
+## Markers for the regions found by find(), added to `parent` (a node in the
+## Carrington frame). `line_mat`: material for the leader lines; `pixel_size`:
+## label size per font pixel, in the parent's units.
+static func add_markers(parent: Node3D, regions: Array, line_mat: Material, pixel_size: float) -> void:
+	for r in regions:
+		_add_marker(parent, r, line_mat, pixel_size)
+
+
+## A dot just above the surface, a short radial leader and a label above it.
+## The dot sits above the cloud layer; everything is hidden behind the Sun by
+## the depth test.
+static func _add_marker(parent: Node3D, r: Dictionary, line_mat: Material, pixel_size: float) -> void:
+	var u := unit(r["lon"], r["lat"])
+	var col: Color = COLORS[r["kind"]]
+	var event: bool = r["kind"] == Kind.EVENT
+	var dot := MeshInstance3D.new()
+	var sphere := SphereMesh.new()
+	sphere.radius = 0.022 if event else 0.014
+	sphere.height = sphere.radius * 2.0
+	sphere.radial_segments = 12
+	sphere.rings = 6
+	dot.mesh = sphere
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = col * 2.0                   # HDR: the dot glows a little
+	dot.material_override = mat
+	dot.position = u * 1.03
+	dot.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(dot)
+	var top := 1.24 if event else 1.18
+	var lead: Array[PackedVector3Array] = [PackedVector3Array([u * 1.03, u * (top - 0.05)])]
+	var line := MeshInstance3D.new()
+	line.mesh = FieldLineMesh.build_simple(lead, col)
+	line.material_override = line_mat
+	parent.add_child(line)
+	var label := Label3D.new()
+	label.text = "%s\n%s" % [r["title"], r["text"]]
+	label.position = u * top
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.font_size = 30 if event else 26
+	label.outline_size = 6
+	label.pixel_size = pixel_size
+	label.modulate = col.lerp(Color.WHITE, 0.6)
+	label.outline_modulate = Color(0, 0, 0, 0.7)
+	label.render_priority = 4
+	label.outline_render_priority = 3
+	parent.add_child(label)
+	# A dark box behind the text (same billboard, drawn just before it): an
+	# infobox that stays readable over bright field lines.
+	var font: Font = label.font if label.font != null else ThemeDB.fallback_font
+	var size := font.get_multiline_string_size(label.text, HORIZONTAL_ALIGNMENT_CENTER, -1, label.font_size)
+	var quad := QuadMesh.new()
+	quad.size = (size + Vector2(28, 14)) * label.pixel_size
+	var box := MeshInstance3D.new()
+	box.mesh = quad
+	var bm := StandardMaterial3D.new()
+	bm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	bm.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	bm.billboard_keep_scale = true          # like the Label3D: scale with the Sun
+	bm.albedo_color = Color(0.03, 0.035, 0.05, 0.72)
+	bm.render_priority = 2
+	box.material_override = bm
+	box.position = label.position
+	box.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(box)
 
 
 static func unit(lon_deg: float, lat_deg: float) -> Vector3:

@@ -61,7 +61,7 @@ def open_field_map(output: "pfss.Output", width: int = 360, height: int = 180,
     +1 / -1 open with outward / inward Br, 0 closed.
 
     One field line per pixel centre, traced from just above the photosphere
-    (16k lines take ~1.5 s). Open regions are the PFSS coronal holes, where
+    (360 x 180 = 64 800 lines, ~5 s). Open regions are the PFSS coronal holes, where
     the fast solar wind escapes; they are dark in EUV, which the hole filling
     (holefill.py) uses as guidance.
     """

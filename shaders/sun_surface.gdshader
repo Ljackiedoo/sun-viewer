@@ -139,34 +139,20 @@ vec2 lonlat_uv(vec3 p) {
 	return vec2(fract(lon / TAU), clamp(0.5 - lat / PI, 0.0, 1.0));
 }
 
-// 3-D gradient (Perlin-style) noise, smooth enough to differentiate for normals.
-vec3 hash33(vec3 p) {
-	p = vec3(dot(p, vec3(127.1, 311.7, 74.7)), dot(p, vec3(269.5, 183.3, 246.1)), dot(p, vec3(113.5, 271.9, 124.6)));
-	return -1.0 + 2.0 * fract(sin(p) * 43758.5453123);
-}
-
-float gnoise(vec3 x) {
-	vec3 i = floor(x);
-	vec3 f = fract(x);
-	vec3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-	return mix(mix(mix(dot(hash33(i), f), dot(hash33(i + vec3(1, 0, 0)), f - vec3(1, 0, 0)), u.x),
-	               mix(dot(hash33(i + vec3(0, 1, 0)), f - vec3(0, 1, 0)), dot(hash33(i + vec3(1, 1, 0)), f - vec3(1, 1, 0)), u.x), u.y),
-	           mix(mix(dot(hash33(i + vec3(0, 0, 1)), f - vec3(0, 0, 1)), dot(hash33(i + vec3(1, 0, 1)), f - vec3(1, 0, 1)), u.x),
-	               mix(dot(hash33(i + vec3(0, 1, 1)), f - vec3(0, 1, 1)), dot(hash33(i + vec3(1, 1, 1)), f - vec3(1, 1, 1)), u.x), u.y), u.z);
-}
+#include "res://shaders/noise.gdshaderinc"
 
 // Boiling plasma cells: domain-warped turbulence, inverted so that bright
 // cells are separated by dark lanes (like granulation). Returns ~0..1.
 float plasma(vec3 p, float t) {
 	vec3 q = p * detail_scale;
-	vec3 w = vec3(gnoise(q * 0.45 + vec3(0.0, 0.0, t)),
-	              gnoise(q * 0.45 + vec3(5.2, 1.3, t)),
-	              gnoise(q * 0.45 + vec3(2.1, 7.7, t)));
+	vec3 w = vec3(gnoise_quintic(q * 0.45 + vec3(0.0, 0.0, t)),
+	              gnoise_quintic(q * 0.45 + vec3(5.2, 1.3, t)),
+	              gnoise_quintic(q * 0.45 + vec3(2.1, 7.7, t)));
 	q += w * 1.6;
 	float f = 0.0;
 	float amp = 0.55;
 	for (int o = 0; o < 3; o++) {
-		f += amp * abs(gnoise(q + vec3(0.0, 0.0, t * (1.0 + float(o)))));
+		f += amp * abs(gnoise_quintic(q + vec3(0.0, 0.0, t * (1.0 + float(o)))));
 		q *= 2.07;
 		amp *= 0.5;
 	}

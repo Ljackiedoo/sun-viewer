@@ -14,8 +14,8 @@ func _initialize() -> void:
 	s.load_data()
 	print("load_data: %d ms (%d lines, %d points)" % [Time.get_ticks_msec() - t0, s.lines.line_count(), s.lines.points.size()])
 	t0 = Time.get_ticks_msec()
-	var mesh := FieldLineMesh.build(s.lines, FieldLineMesh.Options.new())
-	print("line mesh build: %d ms" % (Time.get_ticks_msec() - t0))
+	RibbonMesh.mesh_from_arrays(RibbonMesh.build_arrays(s.lines, FieldLineMesh.Options.new(), s.grid))
+	print("ribbon mesh build: %d ms" % (Time.get_ticks_msec() - t0))
 
 	# Re-trace every 10th Python line from its midpoint and measure how far the
 	# Godot line strays from the Python one (Hausdorff-style, one-sided).

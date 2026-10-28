@@ -1,8 +1,9 @@
 class_name FieldLineMesh
 extends RefCounted
-## Builds a line mesh from field lines. Pure function of (lines, options), so
-## the rendering style can be swapped (e.g. for camera-facing ribbons or tubes)
-## by replacing this file only.
+## What field lines to show and in which colours (Options, ColorMode, the
+## polarity / seed colours), used by RibbonMesh, which builds the glowing
+## ribbons the viewer draws. Plus build_simple(): plain 1-pixel lines for
+## helpers (the rotation axis, the leaders of the region labels).
 
 enum ColorMode { POLARITY, FIELD_STRENGTH, SEED_KIND, ARTISTIC }
 
@@ -31,51 +32,7 @@ class Options:
 		return o
 
 
-static func build(lines: FieldLineSet, opt: Options) -> ArrayMesh:
-	var arrays := build_arrays(lines, opt)
-	return _mesh(arrays[0], arrays[1])
-
-
-## Vertex + colour arrays only (safe to run on a worker thread).
-## Returns [PackedVector3Array, PackedColorArray].
-static func build_arrays(lines: FieldLineSet, opt: Options) -> Array:
-	var verts := PackedVector3Array()
-	var colors := PackedColorArray()
-	if lines == null:
-		return [verts, colors]
-	var n := lines.line_count()
-	# Deterministic thinning: keep every k-th line so density changes are stable.
-	var stride := maxi(1, int(round(1.0 / clampf(opt.density, 0.01, 1.0))))
-	var log_lo := log(lines.bmag_range.x)
-	var log_span := maxf(log(lines.bmag_range.y) - log_lo, 1e-6)
-
-	for l in range(0, n, stride):
-		var pol := lines.polarity[l]
-		if (pol == 0 and not opt.show_closed) or (pol > 0 and not opt.show_open_positive) \
-				or (pol < 0 and not opt.show_open_negative):
-			continue
-		if not opt.show_seed_kinds[clampi(lines.seed_kind[l], 0, 2)]:
-			continue
-		var base := _line_color(lines, l, opt.color_mode)
-		var a := lines.offsets[l]
-		var b := lines.offsets[l + 1]
-		for i in range(a, b - 1):
-			verts.append(lines.points[i])
-			verts.append(lines.points[i + 1])
-			if opt.color_mode == ColorMode.FIELD_STRENGTH:
-				colors.append(_strength_color(lines.bmag[i], log_lo, log_span))
-				colors.append(_strength_color(lines.bmag[i + 1], log_lo, log_span))
-			else:
-				colors.append(base)
-				colors.append(base)
-	return [verts, colors]
-
-
-static func mesh_from_arrays(arrays: Array) -> ArrayMesh:
-	return _mesh(arrays[0], arrays[1])
-
-
-## Mesh for user-seeded lines (single colour, one PackedVector3Array per line).
+## A 1-pixel line mesh in one colour, one PackedVector3Array per polyline.
 static func build_simple(polylines: Array[PackedVector3Array], color: Color) -> ArrayMesh:
 	var verts := PackedVector3Array()
 	var colors := PackedColorArray()
@@ -98,16 +55,3 @@ static func _mesh(verts: PackedVector3Array, colors: PackedColorArray) -> ArrayM
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_LINES, arrays)
 	return mesh
-
-
-static func _line_color(lines: FieldLineSet, l: int, mode: ColorMode) -> Color:
-	match mode:
-		ColorMode.SEED_KIND:
-			return SEED_COLORS[clampi(lines.seed_kind[l], 0, 2)]
-		_:
-			var pol := lines.polarity[l]
-			return CLOSED_COLOR if pol == 0 else (OPEN_POSITIVE_COLOR if pol > 0 else OPEN_NEGATIVE_COLOR)
-
-
-static func _strength_color(bmag: float, log_lo: float, log_span: float) -> Color:
-	return Colormap.sample("inferno", clampf((log(maxf(bmag, 1e-6)) - log_lo) / log_span, 0.0, 1.0) * 0.9 + 0.1)

@@ -101,14 +101,6 @@ func pin(list: Array) -> void:
 	cache_size = maxi(4, list.size() + 2)
 
 
-func is_pinned(s: Snapshot) -> bool:
-	return _pinned.has(s)
-
-
-func is_ready(index: int) -> bool:
-	return index >= 0 and index < snapshots.size() and snapshots[index].is_loaded
-
-
 func _process(_delta: float) -> void:
 	for s: Snapshot in _tasks.keys():
 		var task: int = _tasks[s]
