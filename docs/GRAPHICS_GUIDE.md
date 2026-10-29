@@ -1,0 +1,1291 @@
+# The graphics of the Sun Viewer: a guided tour through the code
+
+This guide walks through the **rendering** side of the project: the shaders,
+and the Godot scripts that feed them. For each piece it explains:
+
+- **what the code does**, line by line where it matters,
+- **which computer-graphics idea** it is an instance of,
+- **where the same idea is used elsewhere** (games, film, VFX, maps, medical
+  imaging, scientific visualisation),
+- **Try it**: a small change to make yourself and what to look for.
+
+It assumes you know vectors (dot product, cross product, normalising) and what
+a matrix does to a vector. Everything else is introduced on the way. Read it
+with the file open next to it. The data pipeline (Python) is described in
+[HOW_IT_WORKS.md](HOW_IT_WORKS.md); here it only matters as "the textures and
+meshes arrive ready-made".
+
+**How to try things.** Edit a shader, then run the viewer, e.g.
+
+```bash
+godot --path . -- --desktop --snapshot=20170906T0000
+```
+
+or press F5 in the editor. Godot recompiles shaders on the fly, so with the
+editor open you see shader edits within a second. `git diff` shows what you
+changed, `git checkout -- shaders/` undoes it.
+
+Contents
+
+- [Part A. Foundations, as this project uses them](#part-a-foundations-as-this-project-uses-them)
+- [Part B. The surface: `sun_surface.gdshader`](#part-b-the-surface-sun_surfacegdshader)
+- [Part C. The layers around the Sun](#part-c-the-layers-around-the-sun)
+- [Part D. Field lines: from data to glowing ribbons](#part-d-field-lines-from-data-to-glowing-ribbons)
+- [Part E. The frame around everything](#part-e-the-frame-around-everything)
+- [Part F. Reading list](#part-f-reading-list)
+
+---
+
+## Part A. Foundations, as this project uses them
+
+### A1. What happens to a frame
+
+Every frame (72 to 90 times a second in VR), the GPU turns triangles into
+pixels. In Godot the steps are:
+
+```
+CPU (GDScript)                          GPU
+──────────────                          ───────────────────────────────────────────────────────────
+scene tree: nodes with                   for every vertex:   vertex()     → position on screen
+  transforms, meshes,          ──►      rasterisation:      which pixels each triangle covers
+  materials (shader + uniforms)          for every pixel:    fragment()   → colour (+ alpha)
+                                         blending / depth:   combine with what is already there
+                                         post-processing:    glow (bloom), tone mapping
+                                                                         → screen
+```
+
+- A **mesh** is a list of vertices (positions plus extra attributes: normal,
+  UV, colour, …) and triangles connecting them.
+- A **material** is a shader plus the values of its **uniforms** (parameters
+  that are the same for every vertex and pixel of one draw, e.g. a texture or
+  `relief = 0.6`). GDScript sets them with
+  `material.set_shader_parameter("relief", 0.6)`.
+- The **vertex shader** (`vertex()`) runs once per vertex. Its job is to say
+  where the vertex goes; it can also compute values to pass on.
+- **Varyings** are values written by `vertex()` and read by `fragment()`. The
+  GPU **interpolates** them across the triangle: a pixel halfway between two
+  vertices gets the average of their values. This is the single most
+  important mechanism to understand; many tricks here rely on it.
+- The **fragment shader** (`fragment()`) runs once per pixel the triangle
+  covers and decides its colour.
+
+The CPU side is slow and runs once per change; the GPU side is massively
+parallel and runs per vertex/pixel per frame. So the project's rule is: build
+anything that can be built once on the CPU (meshes, textures), and keep only
+what depends on the view in the shaders.
+
+### A2. Godot's shader language in five minutes
+
+Godot shaders are a slightly simplified GLSL. The first lines declare the kind
+of shader and how its output is combined:
+
+```glsl
+shader_type spatial;                       // 3-D object (others: sky, canvas_item for 2-D)
+render_mode unshaded, blend_add, depth_draw_never, cull_disabled;
+```
+
+| `render_mode` | Meaning | Used here for |
+|---|---|---|
+| `unshaded` | no lighting: `ALBEDO` is the final colour | everything (the Sun is a light source; we do our own shading) |
+| `blend_mix` (default) | normal transparency: `new = src·α + old·(1−α)` | clouds, panel, source surface |
+| `blend_add` | additive: `new = src + old` | glows, field lines, current sheet |
+| `cull_back` / `cull_front` / `cull_disabled` | skip triangles facing away / towards / none | spheres seen from outside / the corona seen from inside / thin sheets |
+| `depth_draw_never` | don't write to the depth buffer | transparent layers that must not hide each other |
+| `skip_vertex_transform` | Godot doesn't transform `VERTEX`; you do it | field-line ribbons |
+| `fog_disabled` | no fog | everything in space |
+
+Built-in variables you'll see:
+
+| Name | Where | What |
+|---|---|---|
+| `VERTEX` | vertex(): model space; fragment(): view space | position |
+| `NORMAL` | both (fragment: view space) | surface normal |
+| `UV`, `COLOR`, `CUSTOM0` | vertex attributes | whatever the mesh stored |
+| `VIEW` | fragment() | unit vector from the pixel towards the camera (view space) |
+| `MODEL_MATRIX`, `VIEW_MATRIX`, `PROJECTION_MATRIX`, `MODELVIEW_MATRIX` | both | the transforms of A3 |
+| `CAMERA_POSITION_WORLD` | both | camera position in world space |
+| `TIME` | both | seconds since start (for animation) |
+| `ALBEDO`, `ALPHA` | fragment() output | colour, opacity |
+
+Useful functions: `mix(a, b, t)` = a + (b − a)·t (linear interpolation),
+`smoothstep(e0, e1, x)` = 0 below e0, 1 above e1, an S-curve in between,
+`fract(x)` = x − floor(x), `clamp`, `pow`, `dot`, `cross`, `normalize`,
+`texture(sampler, uv)`, and `fwidth(x)` (how much x changes from one pixel to
+the next, section B12).
+
+### A3. Coordinate spaces, and the trick that makes this project simple
+
+A vertex passes through several coordinate systems:
+
+```
+model space ──MODEL_MATRIX──► world space ──VIEW_MATRIX──► view space ──PROJECTION_MATRIX──► clip space → screen
+(the mesh's own)              (the room)                  (camera at 0,          (perspective)
+                                                           looking down −z)
+```
+
+`MODEL_MATRIX` is the product of all node transforms from the root down to the
+mesh. For the Sun, that chain is (see `sun_system.gd → _ready`):
+
+```
+SunSystem      scale 0.3 (metres per solar radius), position and rotation set by the rig (grab, turn)
+└ Orientation  rotation: the side that faced Earth on that date faces +Z
+  └ Carrington rotation: swaps axes so solar north is Godot's "up"
+    └ Surface  the sphere mesh, radius 1
+```
+
+The consequence: **in model space, a vertex of the Sun's mesh is a point in
+Carrington coordinates**, the coordinate system the data is stored in. The
+shader can turn `VERTEX` directly into longitude and latitude and look up the
+data, without knowing anything about dates, the room or the user. When the date
+changes, only the `Orientation` node turns; every shader stays the same. This
+is a general design principle: **choose the model space in which your data is
+simplest**, and let the transform hierarchy do the rest.
+
+*Elsewhere:* the same hierarchy idea is how game engines attach a sword to a
+hand bone, a moon to a planet, or a wheel to a car; and how robotics computes
+where a gripper is (forward kinematics).
+
+**Normals** transform differently from positions: no translation, and under
+non-uniform scaling they need the inverse-transpose matrix. Here every
+transform is rotation plus uniform scale, so `mat3(MODEL_MATRIX)` followed by
+`normalize` is enough. You'll see `mat3(VIEW_MATRIX) * mat3(MODEL_MATRIX)` in
+`sun_surface` for exactly this.
+
+### A4. Textures are just 2-D arrays
+
+A texture here is not a picture: it is a 2-D array of **measurements**
+(brightness in DN/s, magnetic field in gauss), uploaded as a single-channel
+float texture (`Image.FORMAT_RH`, 16-bit float). `texture(data_tex, uv).r`
+returns the measured value at `uv`, with **bilinear filtering**: the GPU
+interpolates between the four nearest texels for free.
+
+The sampler declarations say how to read them:
+
+```glsl
+uniform sampler2D data_tex : filter_linear, repeat_enable;
+uniform sampler2D colormap : source_color, filter_linear, repeat_disable;
+```
+
+- `filter_linear`: bilinear interpolation (vs. nearest texel).
+- `repeat_enable`: u = 1.02 reads u = 0.02. Longitude wraps around the Sun, so
+  the data textures repeat; a colour table must not (`repeat_disable` clamps).
+- `source_color`: the texture holds **sRGB colours** (section A5); Godot
+  converts them to linear values when sampling. Data textures don't have it:
+  their numbers must arrive unchanged.
+
+Missing data is stored as **NaN** and tested with `isnan()`. NaN is
+contagious (every operation with NaN gives NaN), which once turned the whole
+screen white (Part 2 of the course, chapter 14). Every NaN must be caught
+before it reaches the output.
+
+*Elsewhere:* height maps for terrain, signed-distance textures for fonts,
+lookup tables in colour grading, medical volumes (CT, MRI) as 3-D textures,
+weather maps, GIS rasters. Using the GPU's texture hardware as a fast
+interpolating array is one of the most common tricks in graphics.
+
+### A5. Colour: linear light, sRGB, HDR
+
+Light adds linearly: two lamps give twice the photons. But screens and image
+files store colours **non-linearly** (sRGB, roughly value^(1/2.2)) because our
+eyes are more sensitive to dark differences. So: **do all maths in linear
+light, convert to sRGB only for the screen**. Godot does the final conversion;
+we must make sure inputs are linear (the `source_color` hint, and
+`Color.srgb_to_linear()` for vertex colours in `ribbon_mesh.gd`).
+
+Rendering happens in **HDR** (floating point): a pixel may be 5.0, "five times
+brighter than white". At the end, **tone mapping** compresses [0, ∞) into the
+screen's [0, 1], and **glow** spreads the brightest pixels into a halo. These
+are set in `main.gd → _apply_environment` (section E3). The Sun's shaders
+deliberately produce values above 1 in active regions so they glow.
+
+*Elsewhere:* every modern game engine and film renderer works in linear HDR.
+Photography uses the same idea (RAW files are linear; the "look" is a tone
+curve).
+
+---
+
+## Part B. The surface: `sun_surface.gdshader`
+
+The largest shader, and most graphics ideas of the project in one file. Read it
+from top to bottom with this section.
+
+### B1. No UV coordinates: computing longitude/latitude per pixel
+
+```glsl
+varying vec3 carrington_pos;
+
+void vertex() {
+	carrington_pos = VERTEX;              // model space = Carrington coordinates (A3)
+}
+```
+
+The vertex shader doesn't move anything (Godot transforms `VERTEX` itself
+afterwards); it only passes the model-space position on. The GPU interpolates
+it across each triangle, so in `fragment()` every pixel knows its own point on
+the Sun:
+
+```glsl
+vec3 p = normalize(carrington_pos);           // back onto the unit sphere (B1a)
+float lon = atan(p.y, p.x);                   // −π … π
+float lat = asin(clamp(p.z, -1.0, 1.0));      // −π/2 … π/2
+vec2 uv = vec2(fract(lon / TAU), clamp(0.5 - lat / PI, 0.0, 1.0));
+```
+
+- **`normalize`** (B1a): the sphere is made of flat triangles, so the
+  interpolated position lies slightly *inside* the sphere between vertices.
+  Normalising projects it back onto the true sphere. The texture lookup is
+  then exact per pixel, however coarse the mesh. This is why the 192 × 96
+  sphere still shows a perfectly round data map.
+- **`atan(y, x)`** is the two-argument arctangent: the angle of the point
+  (x, y), in all four quadrants.
+- **`fract(lon / TAU)`** maps −π…π to 0…1 for the texture's u; `fract` handles
+  the jump at ±π.
+- **`0.5 − lat / PI`**: row 0 of the texture is the north pole (the data
+  contract), so v grows southward.
+
+**Why not use the mesh's UV coordinates?** A sphere mesh with UVs has a
+**seam** where u jumps from 1 back to 0: the triangles crossing it would
+interpolate u from 0.99 to 0.01 and smear the whole texture backwards across
+one thin strip. Computing the coordinates per pixel avoids that completely.
+The price: a few trigonometric functions per pixel, which modern GPUs do
+quickly.
+
+*Elsewhere:* the equirectangular projection (this longitude/latitude grid) is
+how 360° photos, HDR environment maps and planet textures are stored; skybox
+shaders do exactly this lookup with the view direction.
+
+> **Try it.** Replace `vec3 p = normalize(carrington_pos);` by
+> `vec3 p = carrington_pos;` and zoom in close to the limb. Barely visible at
+> this mesh resolution; now also make the sphere coarse: in `sun_system.gd`,
+> change `_sphere(1.0, 192, 96)` to `_sphere(1.0, 12, 6)` (in `_ready` and in
+> `set_quality`). With the `normalize`, the data still sits correctly on the
+> (now visibly faceted) silhouette; without it, it is warped across every
+> triangle.
+
+### B2. From a measurement to a colour: transfer functions and colour maps
+
+```glsl
+float map_value(float v, vec2 range, int mode) {
+	if (mode == 0) {                                    // logarithmic
+		float lo = log(max(range.x, 1e-6));
+		float hi = log(max(range.y, range.x * 1.0001));
+		return (log(max(v, 1e-6)) - lo) / (hi - lo);
+	} else if (mode == 1) {                             // symmetric: magnetic field ±a
+		return 0.5 + 0.5 * v / max(abs(range.y), 1e-6);
+	}
+	return (v - range.x) / max(range.y - range.x, 1e-6);   // linear
+}
+```
+
+A **transfer function** maps a data value to 0…1 (where in the colour scale
+it lands). EUV brightness spans three orders of magnitude, so it is mapped
+**logarithmically**: equal steps in the scale are equal *ratios* of
+brightness. The magnetic field is signed, so 0 gauss lands in the middle
+(grey), outward field above, inward below. The `max(…, 1e-6)` guards keep
+`log` away from 0 and negative values (NaN!).
+
+The colour itself comes from a **colour map**, a 256 × 1 texture
+(`colormap`): `texture(colormap, vec2(t, 0.5))` reads position t. Colour maps
+are **lookup tables (LUTs)**: the shader does no colour maths at all, and
+switching from the AIA gold to a grey scale is a matter of binding another
+texture. The scientific tables come from sunpy/matplotlib
+(`python/export_colormaps.py`); the warm Explore palette is a Godot
+`GradientTexture1D` built in `sun_system.gd → _warm_palette`.
+
+*Elsewhere:* "window/level" in CT and MRI viewers is exactly this (choose the
+range, map it to grey); heat maps, elevation maps (green → brown → white),
+thermal cameras, and colour grading LUTs in film (3-D LUTs: RGB in, RGB out).
+
+> **Try it.** In `map_value`, change the log branch to return
+> `sqrt((v - range.x) / (range.y - range.x))`. Active regions turn into white
+> blobs and the quiet Sun into near-black: this is why the log scale is used.
+
+### B3. `scale_top`: a soft shoulder instead of clipping
+
+```glsl
+float scale_top(float t) {
+	if (!explore || highlight_detail <= 0.0) {
+		return clamp(t, 0.0, 1.0);                        // Science: exact, hard clamp
+	}
+	float k = 1.0 - 0.25 * highlight_detail;             // where the shoulder starts
+	t = max(t, 0.0);
+	return t < k ? t : k + (1.0 - k) * (1.0 - exp(-(t - k) / (1.0 - k)));
+}
+```
+
+Values above the display range would all be clamped to 1, i.e. one flat colour:
+active-region cores lose all structure. Above `k`, the curve
+`k + (1−k)(1 − e^(−(t−k)/(1−k)))` approaches 1 but never reaches it, and its
+slope at `t = k` is exactly 1, so there is no visible kink where it starts.
+Brighter data stays brighter, just compressed.
+
+*Elsewhere:* this is the "shoulder" of a film tone curve, the "highlight
+recovery" slider in photo editors, and a "soft-knee compressor" in audio
+(above a threshold, loudness is compressed smoothly instead of clipping).
+The same shape appears again in B11 (`highlight_detail` on colours).
+
+### B4. `level`: cross-fading two snapshots
+
+```glsl
+float level(vec2 uv) {
+	float a = texture(data_tex, uv).r;       // current snapshot
+	float b = texture(data_prev, uv).r;      // previous snapshot
+	if (isnan(b) || blend >= 0.999) b = a;
+	if (isnan(a)) return -1.0;               // "no data" flag for the caller
+	float t = mix(map_value(b, …), map_value(a, …), blend);
+	…
+```
+
+During a date change or playback, the GDScript side animates the uniform
+`blend` from 0 to 1 (`sun_system.gd → _process`, `show_blend`). The shader
+mixes the two textures **after** mapping each to the colour scale, so the fade
+is even in brightness. A missing value in the old texture falls back to the new
+one, so data never fades to "no data". The composite view mixes a second
+wavelength in the same way (`comp_weight`).
+
+`level` is called many times per pixel (parallax: up to 20 times; relief: 4
+more), so each call costs 2 to 4 texture reads. This is the main cost of the
+surface shader.
+
+*Elsewhere:* texture blending is how terrain mixes grass and rock, how games
+cross-fade day and night skyboxes, and how morphing works in video.
+
+### B5. The angle of view: `μ = N·V`
+
+```glsl
+mat3 to_view = mat3(VIEW_MATRIX) * mat3(MODEL_MATRIX);   // model → view, for directions
+vec3 n_geo = normalize(to_view * p);                      // sphere normal, in view space
+float mu = clamp(dot(n_geo, normalize(VIEW)), 0.0, 1.0);  // 1 = facing you, 0 = at the edge
+```
+
+For a sphere centred at the origin, the normal at point p *is* p. Turned into
+view space and dotted with the direction to the camera (`VIEW`), it gives the
+cosine of the angle between "straight out of the surface" and "towards the
+viewer". The same μ is used by the pipeline to weight images (HOW_IT_WORKS
+3.6); here it drives two view-dependent effects at the end (B11):
+
+```glsl
+col *= 1.0 + limb_brightening * pow(1.0 - mu, 2.0);   // brighter towards the edge
+col += rim_color * rim_strength * pow(1.0 - mu, 5.0);  // glowing rim
+```
+
+`1 − μ` is 0 in the centre and 1 at the edge; raising it to a power controls
+how close to the edge the effect lives (2: broad, 5: a thin rim).
+
+*Elsewhere:* this is the **Fresnel / rim-lighting** pattern: rim light on game
+characters, the glow of force fields and holograms, X-ray shaders, and the
+Schlick approximation of Fresnel reflection (`(1 − cosθ)^5`!) in every
+physically based renderer. Limb darkening of the visible Sun and stars is the
+opposite sign of the same function.
+
+### B6. A tangent frame on the sphere
+
+```glsl
+vec3 e_lon = vec3(-sin(lon), cos(lon), 0.0);                                // east
+vec3 e_lat = vec3(-sin(lat) * cos(lon), -sin(lat) * sin(lon), cos(lat));   // north
+```
+
+These are the derivatives of the sphere's position with respect to longitude
+and latitude, normalised: unit vectors pointing east and north along the
+surface. Together with the normal p they form a **tangent frame** (east,
+north, up): a local coordinate system lying flat on the surface at every
+point. Both the relief (B8) and the parallax (B7) work in it.
+
+*Elsewhere:* in normal mapping, every mesh vertex carries a **tangent** and
+**bitangent** for the same purpose (the "TBN matrix"); tools like Blender
+compute them from the UV layout. Here the frame is known analytically, so the
+mesh needs no tangents.
+
+### B7. Parallax occlusion mapping: depth in a flat surface
+
+The relief shading (B8) only changes brightness. In VR you notice that the
+surface is still flat: bright "hills" never hide the "valleys" behind them.
+**Parallax occlusion mapping (POM)** fixes that without adding geometry: for
+each pixel, follow the view ray *into* an imaginary height field below the
+surface and use the texture coordinate where the ray hits it.
+
+```glsl
+if (explore && depth_steps > 0 && t >= 0.0) {
+	vec3 cam = (inverse(MODEL_MATRIX) * vec4(CAMERA_POSITION_WORLD, 1.0)).xyz;   // camera in model space
+	vec3 v = normalize(cam - carrington_pos);                                    // towards the camera
+	float up = dot(v, p);                                   // its component along the normal
+	float scale = depth_scale * smoothstep(0.12, 0.6, up);  // less depth near the edge
+	vec2 shift = -vec2(dot(v, e_lon), dot(v, e_lat)) / max(up, 0.12) * scale;
+	vec2 full = vec2(shift.x / (TAU * max(cos(lat), 0.15)), -shift.y / PI);     // in texture units
+```
+
+1. The camera is brought into **model space** (inverse of `MODEL_MATRIX`), so
+   the whole calculation happens in the Sun's own coordinates.
+2. The view direction is split into its part **along the surface** (east,
+   north) and its part **along the normal** (`up`).
+3. While the ray sinks one unit of depth, it moves sideways by
+   (sideways part / up part) × depth: `shift` is that sideways distance at
+   full depth (`depth_scale`, 0.02 R☉). At grazing angles `up → 0` and the
+   ray would travel very far, so `up` is limited and the depth fades out
+   towards the edge.
+4. `full` converts the distance into texture coordinates. One unit of
+   longitude is shorter near the poles (by cos(lat)), hence the division.
+
+Then the **ray march**:
+
+```glsl
+	vec2 step_uv = full / n;                      // n = depth_steps (20)
+	vec2 cur = uv;
+	float cur_d = 0.0;                            // depth of the ray
+	float map_d = 1.0 - max(level(cur), 0.0);     // depth of the surface here (bright = high)
+	…
+	for (int i = 0; i < 48; i++) {
+		if (i >= depth_steps || cur_d >= map_d) break;   // ray is below the surface: hit
+		prev_map = map_d; prev_d = cur_d;
+		cur += step_uv;                           // one step sideways …
+		cur_d += 1.0 / n;                         // … and one step down
+		map_d = 1.0 - max(level(cur), 0.0);
+	}
+```
+
+The loop has a fixed upper bound (48) with an early `break`: shader compilers
+handle fixed loops better than loops with a uniform as the bound.
+
+Finally the **refinement**: the surface was crossed between the last two
+samples. Assuming it is straight in between, the crossing point is where two
+lines intersect:
+
+```glsl
+	float after = map_d - cur_d;               // ≤ 0: ray below the surface
+	float before = prev_map - prev_d;          // > 0: ray still above it
+	float w = clamp(after / (after - before + 1e-6), 0.0, 1.0);
+	uv = mix(cur, cur - step_uv, w);           // texture coordinate of the hit
+	depth = mix(cur_d, prev_d, w);             // how deep it is (for darkening, B10)
+	t = level(uv);                             // the data value seen there
+```
+
+From here on, the shader shades the **hit point** instead of the original
+point. Each eye in VR has its own camera position, so each eye gets its own
+hit points: real stereo depth from a flat sphere.
+
+Limitations worth knowing: the depth buffer still contains the smooth sphere
+(objects never dip into the valleys); thin peaks between two samples can be
+missed; and the cost is up to 20 `level()` calls per pixel, which is why it
+only runs on *Powerful*.
+
+*Elsewhere:* POM (Tatarchuk 2006) is standard in games for brick walls,
+cobblestones and rocky ground. The core idea, **ray marching** (stepping along
+a ray and testing a condition), is far more general: volumetric clouds and
+smoke, signed-distance-field rendering (most of Shadertoy), screen-space
+reflections and ambient occlusion all march rays through some field.
+
+> **Try it.** Run with `--picture=depth:2.5` and look across the surface at a
+> low angle; then set `depth_steps` to 4 in `sun_system.gd → _apply_depth`
+> (`20 if (…) else 0` → `4 if …`). You'll see the "terraces" of too few steps.
+> The course's exercise 17 builds this loop yourself on a flat patch.
+
+### B8. Relief from data: finite differences and bump mapping
+
+```glsl
+vec2 tex_size = vec2(textureSize(data_tex, 0));
+vec2 duv = 1.0 / tex_size;                                       // one texel
+float k = relief * 6.0 * tex_size.x / 1024.0;
+float tx = level(uv + vec2(duv.x, 0.0)) - level(uv - vec2(duv.x, 0.0));   // east − west
+float ty = level(uv - vec2(0.0, duv.y)) - level(uv + vec2(0.0, duv.y));   // north − south
+vec3 grad = k * (tx / max(cos(lat), 0.15) * e_lon + ty * e_lat);
+…
+vec3 n_bump = normalize(p - grad);
+```
+
+Treat brightness as height. Its slope is measured with **central differences**
+(one texel on each side). The slope vector `grad` lies in the surface (east and
+north components), and subtracting it from the normal tilts the normal away
+from uphill. Shading with the tilted normal makes slopes facing the light
+brighter: the eye reads shape. This is **bump mapping** (Blinn 1978): the
+geometry stays smooth, only the normal used for lighting changes.
+
+Details:
+
+- The east-west difference is divided by `cos(lat)`: a texel spans less
+  distance on the surface near the poles, so the same difference means a
+  steeper slope there.
+- `k` scales with the texture width so the relief looks the same on 2048- and
+  4096-wide (extra sharp) textures: a texel of the bigger texture is half as
+  wide.
+- `max(cos(lat), 0.15)` avoids dividing by zero at the pole.
+
+*Elsewhere:* game artists derive **normal maps** from height maps with exactly
+this operation (Substance, Blender, Photoshop's "normal map" filter); terrain
+renderers compute normals from height maps the same way; in image processing
+the same differences are the Sobel operator (edge detection).
+
+### B9. Procedural noise: the "boiling plasma"
+
+At the closest view, one texel covers several pixels and the data looks soft.
+Small, animated detail is added from **noise**, generated on the fly (no
+texture). The building blocks are in `shaders/noise.gdshaderinc`:
+
+```glsl
+vec3 hash33(vec3 p) {        // a pseudo-random gradient for an integer grid corner
+	p = vec3(dot(p, vec3(127.1, 311.7, 74.7)), dot(p, …), dot(p, …));
+	return -1.0 + 2.0 * fract(sin(p) * 43758.5453123);
+}
+
+float gnoise_quintic(vec3 x) {
+	vec3 i = floor(x);                               // the grid cell
+	vec3 f = fract(x);                               // position inside it, 0..1
+	vec3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);   // fade curve
+	return mix(mix(mix(dot(hash33(i), f), dot(hash33(i + vec3(1,0,0)), f - vec3(1,0,0)), u.x),
+	               …), …);                           // trilinear blend of 8 corners
+}
+```
+
+**Gradient noise** (Perlin 1985): every grid corner gets a random gradient;
+the noise at a point is the blend of "how far uphill along each corner's
+gradient" over the 8 surrounding corners. The **fade curve**
+6t⁵ − 15t⁴ + 10t³ makes the blend smooth (its first and second derivatives are
+zero at the cell borders), so no grid structure is visible.
+
+`plasma` in `sun_surface` layers it:
+
+```glsl
+float plasma(vec3 p, float t) {
+	vec3 q = p * detail_scale;                                   // 40 cells per radian
+	vec3 w = vec3(gnoise_quintic(q * 0.45 + vec3(0.0, 0.0, t)),   // three unrelated noises …
+	              gnoise_quintic(q * 0.45 + vec3(5.2, 1.3, t)),
+	              gnoise_quintic(q * 0.45 + vec3(2.1, 7.7, t)));
+	q += w * 1.6;                                                // … displace the lookup: domain warping
+	float f = 0.0;
+	float amp = 0.55;
+	for (int o = 0; o < 3; o++) {                                // 3 octaves
+		f += amp * abs(gnoise_quintic(q + vec3(0.0, 0.0, t * (1.0 + float(o)))));
+		q *= 2.07;                                               // twice the frequency …
+		amp *= 0.5;                                              // … half the amplitude
+	}
+	return clamp(1.0 - 1.7 * f, 0.0, 1.0);                       // invert: bright cells, dark lanes
+}
+```
+
+- **Octaves / fBm**: adding noise at doubling frequencies and halving
+  amplitudes gives detail at every scale, like natural textures. 2.07 instead
+  of 2 keeps the grids of different octaves from lining up.
+- **Turbulence**: `abs(noise)` folds the negative half up, giving sharp
+  creases where the noise crosses zero.
+- **Domain warping** (Quilez): looking the pattern up at a position displaced
+  by other noise swirls it like a fluid.
+- **Inverting** turns the creases into dark lanes between bright cells, close
+  to how solar granulation looks.
+- **Animation**: time is the third coordinate of the noise (`+ vec3(0, 0, t)`),
+  so the pattern evolves smoothly instead of sliding. Each octave runs at a
+  different speed: small cells "boil" faster.
+
+The noise also gets a slope (finite differences again, three `plasma` calls),
+added to the relief normal, so the cells catch the light.
+
+*Elsewhere:* procedural noise is everywhere: clouds and fire in games, marble
+and wood in film shaders (Perlin won a technical Oscar for it), terrain
+generation (Minecraft, No Man's Sky), water surfaces, camera shake, organic
+motion in animation. Inigo Quilez's articles and *The Book of Shaders* are the
+best introductions.
+
+> **Try it.** In `plasma`, set the warp `q += w * 1.6` to `q += w * 0.0`
+> (rocky), then `* 4.0` (smeared). Or remove the `abs` (soft blobs instead of
+> lanes). Run with the camera close: `--camera=25,-5,0.45`. Course exercise
+> 16 builds all of these step by step.
+
+### B10. Lighting by hand
+
+```glsl
+vec3 n_v = normalize(to_view * n_bump);                 // bumped normal, in view space
+vec3 light = normalize(vec3(-0.45, 0.55, 0.7));          // fixed in VIEW space: upper left, towards you
+float shade = mix(1.0, 0.5 + 0.8 * max(dot(n_v, light), 0.0), clamp(relief, 0.0, 1.0));
+shade *= 1.0 - depth_darkening * pow(depth, 1.5);        // deep places are darker
+```
+
+- **Lambert's law**: diffuse light ∝ cos(angle between normal and light) =
+  `max(dot(n, l), 0)`. The `0.5 + 0.8 ·` keeps some light everywhere
+  (an ambient term) and allows slight over-brightening on lit slopes.
+- The light direction is constant **in view space**: it moves with the camera.
+  A real light would leave half the Sun in shadow; a "headlight" keeps relief
+  readable from every side, like a photographer's flash or a studio light
+  rig. Since the shader is `unshaded`, all lighting here is written by hand,
+  which gives full control.
+- **Depth darkening** fakes **ambient occlusion**: the bottom of a valley
+  receives less light from around it. `pow(depth, 1.5)` makes it subtle for
+  shallow depths and strong for deep lanes.
+
+**Cloud shadows** are a one-sample shadow map:
+
+```glsl
+vec3 lm = normalize(transpose(to_view) * light);   // light direction back in model space
+float lup = max(dot(lm, p), 0.25);                 // how steeply the light comes in
+vec2 ls = vec2(dot(lm, e_lon), dot(lm, e_lat)) / lup * cloud_height;   // sideways offset to the cloud
+vec2 suv = uv + …;                                 // texture coordinate of that cloud point
+shade *= 1.0 - cloud_shadow * cloud_density(suv);
+```
+
+From the surface point, go towards the light until you reach the cloud layer's
+height (same geometry as the parallax shift, B7), and read the cloud density
+there. If there is a cloud, the point is in its shadow. `transpose` of a
+rotation matrix is its inverse, which brings the light from view space back
+into model space.
+
+*Elsewhere:* Lambert + ambient is the oldest lighting model in graphics and
+still the diffuse part of physically based shading. Screen-space ambient
+occlusion (SSAO) is in nearly every game. Shadow mapping in general (render
+depth from the light, compare) is the standard real-time shadow technique; for
+a thin layer at a known height, this single lookup is the special case.
+
+### B11. Composing the final colour
+
+```glsl
+float s = clamp(t + shimmer * 4.0 * (cells - 0.5) * (0.3 + 0.7 * t), 0.0, 1.0);   // data + noise detail
+col = texture(colormap, vec2(clamp(mix(s, smoothstep(0.05, 0.97, s), contrast), 0.0, 1.0), 0.5)).rgb * shade;
+col *= 1.0 + hdr_gain * pow(s, 5.0);                      // HDR: the brightest regions far above 1
+col *= 1.0 + limb_brightening * pow(1.0 - mu, 2.0);       // B5
+… highlight roll-off …                                    // B3, on colours
+col += rim_color * rim_strength * pow(1.0 - mu, 5.0);     // B5
+```
+
+- The noise detail is scaled by `(0.3 + 0.7·t)`: strong on bright regions,
+  weak on dark ones, so coronal holes stay dark.
+- **Contrast**: `smoothstep(0.05, 0.97, s)` is an S-curve (darker darks,
+  brighter brights); `mix` with the original by `contrast` makes it adjustable.
+- **HDR boost**: `pow(s, 5)` is nearly 0 for most of the Sun and rises steeply
+  near s = 1. Only active regions are multiplied up (×2.3 at the default), so
+  only they exceed 1 and bloom (E3).
+- **Highlight roll-off**: the brightest channel above a knee (0.8) is
+  compressed towards a ceiling with the same exponential shoulder as B3, and
+  all three channels are scaled by the same factor, which keeps the hue (a
+  per-channel clamp would shift orange towards yellow and white).
+
+The order matters: shading multiplies the colour (a surface property), the
+boosts multiply light, the rim *adds* light on top (it is an emission, not a
+reflection).
+
+### B12. Overlays drawn in the shader, and `fwidth`
+
+```glsl
+if (show_graticule) {
+	vec2 g = vec2(degrees(lon), degrees(lat)) / graticule_step_deg;   // in grid units
+	vec2 d = abs(fract(g + 0.5) - 0.5) / fwidth(g);                    // distance to nearest line, in pixels
+	float line = 1.0 - clamp(min(d.x, d.y) - 0.5, 0.0, 1.0);           // 1 on a line, fading over 1 px
+	col = mix(col, vec3(0.55, 0.85, 1.0), line * 0.45);
+}
+```
+
+`abs(fract(g + 0.5) − 0.5)` is the distance to the nearest integer, i.e. to the
+nearest grid line, in grid units. **`fwidth(g)`** is how much `g` changes from
+one pixel to the next (the GPU computes this by comparing neighbouring pixels,
+which it shades in 2 × 2 groups). Dividing by it converts the distance into
+**pixels**, so the line is exactly ~1 pixel wide and smoothly anti-aliased at
+any zoom level, close up or far away. The same trick:
+
+- draws the floor grid in VR (`floor_grid.gdshader`, in world space),
+- outlines the filled-in areas (`fwidth(m)` on the mask),
+- draws the current-sheet line on the source surface (`fwidth(br)` on the
+  magnetic field itself: a **contour line** of Br = 0, `source_surface.gdshader`).
+
+The hatching of filled-in areas uses `fract(dot(p, vec3(1, 1, 1)) * 30.0)`:
+stripes defined in 3-D space (planes perpendicular to (1, 1, 1)), because
+stripes in longitude/latitude would converge at the poles, exactly where the
+filled areas are.
+
+*Elsewhere:* `fwidth`-based anti-aliasing is how editors draw infinite grids
+(Blender, Unity), how wireframe shaders draw clean edges, how signed-distance
+fonts stay sharp at every size, and how contour lines are drawn on terrain.
+
+> **Try it.** Run with `--grid` and zoom in and out: the lines stay one pixel
+> wide. Replace `/ fwidth(g)` by `* 200.0` and zoom again: lines become thick
+> when close and break up (alias) when far.
+
+---
+
+## Part C. The layers around the Sun
+
+### C1. Clouds: real geometry for real parallax (`sun_clouds.gdshader`)
+
+The brightest 171 Å structures are drawn on a **second sphere** 0.015 R☉ above
+the surface (`sun_system.gd`: `_sphere(1.0 + CLOUD_HEIGHT, …)`). Because it
+really is higher, it shifts against the surface when you move, with correct
+stereo in VR, at the cost of one more sphere instead of a per-pixel search.
+
+```glsl
+render_mode unshaded, blend_mix, depth_draw_never, cull_back, fog_disabled;
+…
+float density = smoothstep(threshold, threshold + softness, t) * clamp(0.55 + 0.7 * wisp, 0.0, 1.2);
+float graze = 1.0 - abs(dot(normalize(NORMAL), normalize(VIEW)));
+float alpha = clamp(density * opacity * (1.0 + 0.6 * graze), 0.0, 1.0);
+```
+
+- `blend_mix`: the clouds **cover** the surface (alpha blending), unlike the
+  glows, which add.
+- `smoothstep(threshold, threshold + softness, t)`: a soft threshold. Below
+  the threshold no cloud, above it fully cloud, with a smooth ramp, so edges
+  are soft instead of pixel-sharp.
+- Domain-warped noise (`wisp`) breaks the edges up into wisps (B9).
+- At grazing angles you look through more of a layer, so it is drawn a little
+  more opaque (`graze`): a cheap approximation of optical depth.
+- `depth_draw_never`: the clouds don't write depth, so they never hide field
+  lines behind them.
+
+*Elsewhere:* planet renderers draw atmospheres and cloud layers as extra
+shells exactly like this; flight simulators use cloud-layer meshes; "shell
+texturing" stacks many such shells for fur and grass.
+
+### C2. Chromosphere: a glow that exists only at the edge
+
+```glsl
+render_mode unshaded, blend_add, …;
+float mu = clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0);
+float grazing = pow(1.0 - mu, 3.0);
+ALBEDO = color * intensity * grazing * clamp(n, 0.0, 1.5);   // n: fast, fine noise
+```
+
+A sphere slightly larger than the Sun, invisible when seen face-on, glowing
+towards the edge: the same Fresnel pattern as B5, as its own layer, with
+additive blending and flickering noise. It turns the hard silhouette into a
+soft edge.
+
+*Elsewhere:* atmosphere glows around planets in space games, energy shields,
+ghost and hologram effects.
+
+### C3. The corona: integrating along a ray, analytically (`corona.gdshader`)
+
+The corona is drawn on the **inside** of a big sphere (radius 6, `cull_front`:
+only the triangles facing inward are drawn; the camera is inside it). For each
+of its pixels, the shader thinks of the **view ray** through that pixel:
+
+```glsl
+vec3 cam = (inverse(MODEL_MATRIX) * vec4(CAMERA_POSITION_WORLD, 1.0)).xyz;   // camera, Sun's frame
+vec3 d = normalize(model_pos - cam);                 // ray direction
+float tc = -dot(cam, d);                             // distance along the ray to the closest point
+vec3 c = cam + d * max(tc, 0.0);                     // closest point to the Sun's centre
+float b = length(c);                                 // its distance: the "impact parameter"
+```
+
+`tc` comes from minimising |cam + t·d|²: the derivative 2 d·(cam + t·d) = 0
+gives t = −cam·d. `max(tc, 0)`: if the closest point is behind the camera, the
+camera itself is the closest point that matters.
+
+The corona is optically thin gas: what you see along a ray is the **sum** of
+light from every point on it, and that sum depends mostly on how close the ray
+passes to the Sun. Instead of marching along the ray and summing (expensive),
+the shader uses a formula for the result as a function of `b`:
+
+```glsl
+float h = b - 1.0;                           // height above the surface
+float inner = exp(-h / 0.09);                // steep inner part
+float outer = pow(b, -4.0);                  // slow outer part
+```
+
+Then it adds **structure** from the data: looked up at the direction of the
+closest point, brighter above closed magnetic field, along the current sheet
+further out, and fine radial rays from noise:
+
+```glsl
+for (int i = 0; i < 6; i++) {                // 6 taps in a small ring around the direction
+	vec3 d_i = normalize(dir + 0.06 * (cos(ang_i) * ta + sin(ang_i) * tb));
+	open_v += abs(texture(open_tex, lonlat_uv(d_i)).r) / 6.0;
+}
+```
+
+Averaging several lookups around a point is a **blur by sampling**: the
+open-field map is only 1° per pixel, and this makes its edges soft without
+preparing a blurred texture.
+
+Where the ray passes behind the Sun, the surface (drawn first, writing depth)
+hides the corona pixels through the **depth test**: no code needed.
+
+*Elsewhere:* analytic integration along view rays is how fast **atmospheric
+scattering**, **height fog** and **light shafts** are done in games; the
+impact-parameter idea is the same as in sky models (Preetham, Hosek) and
+volumetric light cones. Multi-tap sampling is how blur, depth of field and
+soft shadows (PCF) are done in shaders.
+
+> **Try it.** Set `float outer = pow(b, -4.0);` to `pow(b, -2.0)`: the corona
+> reaches much further, like a very long eclipse exposure.
+
+### C4. The current sheet: a mesh built on the CPU, shaded as a thin glowing layer
+
+The surface itself is built in GDScript (`current_sheet_mesh.gd`), section D6.
+The shader (`current_sheet.gdshader`):
+
+```glsl
+render_mode unshaded, blend_add, depth_draw_never, cull_disabled, fog_disabled;
+float y = clamp(UV.y, 0.0, 1.0);                       // 0 at r = 2.5, 1 at the outer edge
+float a = smoothstep(0.0, 0.4, y) * pow(1.0 - y, 1.6);  // fade in, fade out
+float facing = abs(dot(NORMAL / nl, VIEW));
+float edge_on = 1.0 / max(facing, 0.18);                // seen edge-on: brighter
+```
+
+A thin emitting layer seen face-on shows little light; seen edge-on you look
+through a long path of it (length ∝ 1/cos of the angle), so it looks brighter.
+`1/|N·V|` is that path length, capped at 1/0.18 so it doesn't explode. No
+lighting is needed: the edge-on brightening alone shows the sheet's shape.
+`cull_disabled` because the sheet is seen from both sides.
+
+The `clamp` on `UV.y` is the bug fix from chapter 14 of the course: `y` can
+overshoot 1 by interpolation, and `pow` of a negative number is NaN.
+
+*Elsewhere:* soap bubbles and thin films, light through curtains, aurora and
+volumetric "slabs", the outline glow of holograms.
+
+### C5. The source surface: a contour line in the fragment shader
+
+`source_surface.gdshader` colours a sphere at r = 2.5 by the radial field and
+draws the line where it is zero:
+
+```glsl
+float hcs = 1.0 - smoothstep(0.0, 1.5 * fwidth(br), abs(br));   // 1 within ~1.5 px of Br = 0
+```
+
+`abs(br)` is the distance to zero *in gauss*; `fwidth(br)` is how many gauss
+one pixel spans; so this is "within 1.5 pixels of the zero line", the same
+trick as the grid (B12), applied to data. A contour line of any data field in
+three lines, sharp at every zoom.
+
+*Elsewhere:* contour lines on topographic maps, isobars on weather maps,
+iso-lines in scientific visualisation.
+
+### C6. Stars: hashing a grid (`starfield.gdshader`)
+
+```glsl
+shader_type sky;                                      // runs for the background, per view direction
+vec3 p = EYEDIR * cells;                              // direction, scaled into a 3-D grid
+vec3 cell = floor(p);
+float h = hash(cell);                                 // one random number per cell
+if (h < probability) {                                // 12 % of cells have a star …
+	vec3 star = cell + vec3(hash(cell + 1.7), …);     // … at a random place inside the cell
+	float d = length(p - star);
+	float intensity = brightness * smoothstep(size, 0.0, d) * …;
+```
+
+Divide space into cells, give each cell a random number, put at most one star
+in some of them at a random position: **jittered grid sampling**. No texture,
+no seams, infinite resolution, and the stars stay fixed in direction (a sky
+shader only depends on the view direction `EYEDIR`, so they are infinitely far
+away).
+
+*Elsewhere:* the same "hash per cell" idea makes Worley/cellular noise
+(stones, cells, cracks), procedural star fields, sparkles on snow or glitter,
+and scattering objects (trees, rocks) in procedural worlds.
+
+---
+
+## Part D. Field lines: from data to glowing ribbons
+
+### D1. Why ribbons, and how the mesh is laid out (`ribbon_mesh.gd`)
+
+GPU lines are 1 pixel wide at any distance: no thickness, no glow, aliasing
+in VR. So each field line becomes a **ribbon**: a strip of triangles that the
+vertex shader turns towards the camera. `RibbonMesh.build_arrays` writes, for
+every point of every line, **two vertices at the same position**:
+
+```gdscript
+for side in [-1.0, 1.0]:
+	verts.append(p)                                  # both on the line itself
+	normals.append(t)                                # NORMAL holds the line's tangent!
+	uvs.append(Vector2(side, s))                     # UV.x: which side; UV.y: arc length along B
+	uv2s.append(Vector2(strength, fade))             # UV2: field strength, radial fade
+	colors.append(c)
+	custom.append_array(PackedFloat32Array([taper, 0.0, 0.0, 0.0]))   # CUSTOM0: footpoint taper
+```
+
+and connects consecutive pairs into two triangles each:
+
+```gdscript
+for k in range(b - a - 1):           # one quad per line segment
+	var q := v0 + 2 * k              # q, q+1: this point's two vertices; q+2, q+3: the next point's
+	indices.append(q)                # triangle 1: q, q+1, q+2
+	indices.append(q + 1)
+	indices.append(q + 2)
+	indices.append(q + 1)            # triangle 2: q+1, q+3, q+2
+	indices.append(q + 3)
+	indices.append(q + 2)
+```
+
+An **index buffer** lists triangles as vertex numbers, so each vertex is
+stored once even though it belongs to several triangles.
+
+Things to notice:
+
+- **Vertex attributes are just slots**: `NORMAL` carries a tangent, `UV` a
+  side flag and an arc length, `CUSTOM0` a taper. The shader decides what they
+  mean. Packing your own data into attributes is a very common technique.
+- The tangent uses **central differences**: `points[i+1] − points[i−1]`
+  (smoother than one-sided).
+- The **taper** goes from 0 at a footpoint to 1 over 0.06 R☉ of arc length
+  (`smoothstep`), so lines grow out of the surface instead of ending in a cut.
+- Palette colours are sRGB; `c.srgb_to_linear()` converts them, because the
+  shader works in linear light (A5).
+- `mesh.custom_aabb = AABB(…)`: Godot skips objects whose **bounding box** is
+  outside the camera's view (**frustum culling**). It computes the box from
+  the vertices, but the shader moves them sideways, so a hand-set box is given.
+- The arrays are built on a **worker thread** (`SunSystem._build_task`), the
+  `ArrayMesh` is created on the main thread, and cached per snapshot (building
+  takes ~150 ms; one frame in VR is 14 ms).
+
+### D2. The vertex shader: turning the ribbon towards you (`field_ribbon.gdshader`)
+
+```glsl
+render_mode unshaded, blend_add, depth_draw_never, cull_disabled, skip_vertex_transform, fog_disabled;
+
+void vertex() {
+	vec3 p = (MODELVIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;   // the point, in view space
+	vec3 t = mat3(MODELVIEW_MATRIX) * NORMAL;              // the tangent, in view space
+	float tl = length(t);
+	t = tl > 1e-6 ? t / tl : vec3(0.0, 1.0, 0.0);          // guard: two identical points
+	vec3 side = cross(t, normalize(p));                    // ⟂ to the line AND to the line of sight
+	float sl = length(side);
+	side = sl > 1e-4 ? side / sl : vec3(1.0, 0.0, 0.0);    // guard: line points at the camera
+```
+
+- `skip_vertex_transform`: normally Godot does `MODELVIEW_MATRIX * VERTEX` for
+  you. Here we need the view-space position to compute `side`, so we do it and
+  output **view-space** `VERTEX` ourselves.
+- In view space the camera sits at the origin, so `p` is also the direction
+  from the camera to the point. `cross(t, p)` is perpendicular to both the
+  line and the line of sight: pushing the two vertices along it opens the
+  ribbon **flat towards the viewer**.
+- In VR, Godot renders both eyes with their own `MODELVIEW_MATRIX`, so each eye
+  gets a ribbon facing it.
+- Both guards prevent `normalize(0) = NaN` (chapter 14 of the course).
+
+Then the width:
+
+```glsl
+	float metres_per_rsun = length(MODELVIEW_MATRIX[0].xyz);   // scale hidden in the matrix
+	float taper = CUSTOM0.x;
+	float w = width * (0.55 + 0.9 * UV2.x) * metres_per_rsun * smoothstep(0.0, 0.3, sl) * sqrt(taper);
+	float px = 2.0 * abs(p.z) / (PROJECTION_MATRIX[1][1] * VIEWPORT_SIZE.y);
+	w = max(w, px * min_pixel_width * taper);
+	VERTEX = p + side * UV.x * w;                              // UV.x = −1 or +1
+```
+
+- **Scale from a matrix**: the length of a matrix column is the scale along
+  that axis. The ribbon width is defined in solar radii, so it is multiplied
+  by the Sun's current scale (which changes when you pinch-zoom it in VR).
+- **Width**: stronger field (`UV2.x`) = wider; narrower where the line points
+  at the camera (`smoothstep(0, 0.3, sl)`, so it shrinks instead of twisting);
+  zero at footpoints (`sqrt(taper)`).
+- **Minimum pixel width**: in a perspective projection the visible height at
+  depth z is `2|z|·tan(fov/2)`, and `PROJECTION_MATRIX[1][1]` = 1/tan(fov/2).
+  So `px` is the size of one pixel at the ribbon's depth. Far away a ribbon
+  would get thinner than a pixel and flicker; keeping it ≥ 1.2 px is
+  **anti-aliasing by geometry**.
+
+*Elsewhere:* camera-facing strips are how games draw **trails** (swords,
+rockets), **laser beams**, **lightning**, **tyre marks**, thick lines in maps
+and CAD, and **hair** (strands as camera-facing ribbons). Scientific
+visualisation draws streamlines and particle paths the same way. "Billboards"
+(sprites always facing the camera: particles, distant trees, the region labels
+of this project) are the 0-dimensional version.
+
+### D3. The fragment shader: a glowing profile, added to the scene
+
+```glsl
+float x = v_uv.x;                               // −1 … +1 across the ribbon (interpolated!)
+float glow = exp(-x * x * 2.5);                 // wide, soft halo
+float core = exp(-x * x * core_sharpness);      // narrow, hot core
+…
+vec3 col = v_color.rgb * glow * 0.35 + hot * core * (0.45 + 0.7 * v_strength);
+ALBEDO = col * (1.0 + pulse) * intensity * fade * v_color.a * v_taper;
+```
+
+`UV.x` is −1 on one vertex and +1 on the other; interpolated, every pixel
+knows where across the ribbon it is. Two **Gaussian profiles** give a soft
+halo and a bright core: the classic look of a glowing line or neon tube.
+
+**Additive blending** (`blend_add`): every ribbon adds its light to what's
+behind. Where many lines overlap, they get brighter, like overlapping loops of
+real optically thin plasma. And addition doesn't care about order, so 10 000
+overlapping ribbons need no sorting (normal transparency would, and Godot sorts
+per object, not per triangle).
+
+**Pulses** travel along the field:
+
+```glsl
+float ph = fract(v_uv.y / pulse_spacing - TIME * pulse_speed / pulse_spacing);
+pulse = pulse_strength * smoothstep(0.75, 1.0, ph) * (1.0 - smoothstep(0.98, 1.0, ph));
+```
+
+`UV.y` is the arc length measured *in the direction of B*; subtracting time
+makes the repeating pattern (`fract`) move along the line. The two smoothsteps
+shape a short pulse with a soft front and a sharp back. A "scrolling texture"
+in one line, without a texture.
+
+*Elsewhere:* additive blending is the standard for fire, sparks, magic,
+explosions, light beams, UI glows. Scrolling coordinates make conveyor belts,
+flowing water, energy along cables, and "marching ants" selections.
+
+> **Try it.** Change `blend_add` to `blend_mix` and add `ALPHA = glow;` at the
+> end of `fragment()`. Look at a dense bundle: ribbons now cover each other in
+> an arbitrary order, and bundles no longer get brighter. Course exercise 15
+> has a key to switch between both.
+
+### D4. Plain lines where they suffice (`field_line_mesh.gd → build_simple`)
+
+The rotation axis and the leaders of the region labels are plain GPU lines
+(`PRIMITIVE_LINES`, two vertices per segment, vertex colours). One pixel is fine
+for helpers that aren't the subject.
+
+### D5. Tracing a line where you click: trilinear interpolation and RK4 (`field_grid.gd`)
+
+When you click on the Sun, Godot traces a new field line itself, through a
+coarse copy of the magnetic field (180 × 91 × 31 cells).
+
+**Trilinear interpolation** (`sample`): find the cell containing the point and
+its fractional position inside (`tp`, `ts`, `tr` in 0…1), then blend the
+8 corner values with weights like `(1 − tr)·(1 − ts)·tp`. This is exactly what
+the GPU's texture unit does for a 3-D texture with linear filtering, written
+out by hand.
+
+**Runge–Kutta 4** (`trace`): a field line follows the direction of B. Stepping
+straight along the direction at the start of each step (Euler) drifts off
+curved lines. RK4 samples the direction four times per step (start, two
+midpoints, end) and averages them with weights 1, 2, 2, 1:
+
+```gdscript
+var k1 := _direction(p, sgn)
+var k2 := _direction(p + k1 * (ds * 0.5), sgn)
+var k3 := _direction(p + k2 * (ds * 0.5), sgn)
+var k4 := _direction(p + k3 * ds, sgn)
+var step := (k1 + 2.0 * k2 + 2.0 * k3 + k4) * (ds / 6.0)
+```
+
+Its error shrinks with the 4th power of the step size, so 1 % steps are
+accurate enough (`tests/test_tracer.gd`: median deviation from the Python lines
+0.013 R☉).
+
+*Elsewhere:* advecting particles through a velocity field is how smoke, fire
+and water are animated in VFX (Houdini, Blender), how flow is visualised
+(streamlines, line integral convolution), and how particles follow wind in
+games. RK4 is the workhorse of physics simulation.
+
+### D6. Marching squares: a contour as geometry (`current_sheet_mesh.gd`)
+
+C5 drew the Br = 0 line *in a shader*. To make the current sheet a 3-D
+surface, the line is needed as **geometry**. Marching squares goes through
+every 2 × 2 cell of the source-surface map:
+
+- on each cell edge whose two corners have different signs, the line crosses
+  at `f = a / (a − b)` (linear interpolation of where the value is 0),
+- 2 crossings → a segment; 4 crossings (a "saddle") → two segments,
+- segments of zero length are skipped (they would give a NaN normal).
+
+Each segment is extruded from r = 2.5 to r = 4 into a quad, with a normal
+(`cross` of the segment and the radial direction) for the edge-on brightening
+of C4.
+
+*Elsewhere:* marching squares draws contour lines on maps; its 3-D sibling
+**marching cubes** (Lorensen & Cline 1987) builds surfaces from volume data:
+organs from CT scans, metaballs, terrain in voxel games, fluid surfaces.
+
+---
+
+## Part E. The frame around everything
+
+### E1. Transforms, animation and picking (`sun_system.gd`)
+
+**Turning between dates.** `show_snapshot` remembers the old and new
+orientation as **quaternions**, and `_process` interpolates them:
+
+```gdscript
+_blend = minf(_blend + step, 1.0)
+var e := smoothstep(0.0, 1.0, _blend)                         # ease in, ease out
+orientation_node.basis = Basis(_orient_from.slerp(_orient_to, e))
+_set_blend(e)                                                 # the same e drives the texture cross-fade
+```
+
+- A **quaternion** is a compact representation of a rotation; **slerp**
+  (spherical linear interpolation) turns between two of them along the
+  shortest arc at constant angular speed. Interpolating rotation *matrices*
+  entry by entry would shrink and skew the object in between.
+- **`smoothstep` as easing**: starts slowly, ends slowly, the standard
+  "ease-in-out" of animation.
+- One parameter `e` drives rotation, texture fade and line fade together, so
+  everything arrives at the same time.
+
+**Picking** (`pick`): which point of the Sun is under the mouse or laser?
+
+```gdscript
+var inv := carrington.global_transform.affine_inverse()
+var o := inv * origin                         # ray origin, in the Sun's frame
+var d := (inv.basis * direction).normalized() # ray direction, in the Sun's frame
+var b := o.dot(d)
+var disc := b * b - (o.dot(o) - 1.0)          # ray-sphere intersection: |o + t·d|² = 1
+if disc < 0.0:
+	return {}                                 # miss
+var t := -b - sqrt(disc)                      # nearer of the two intersections
+```
+
+Instead of transforming the sphere into the world, the **ray is transformed
+into the sphere's frame**, where the sphere is just "radius 1 at the origin".
+Solving |o + t·d|² = 1 is a quadratic equation: t² + 2bt + (|o|² − 1) = 0. The
+hit point is then directly in Carrington coordinates, ready to look up data or
+start a field line.
+
+*Elsewhere:* ray-sphere (and ray-box, ray-triangle) intersection is the first
+thing every ray tracer implements, and how editors, games and CAD programs know
+what you clicked. Transforming the ray instead of the object is the standard
+trick for instanced and transformed objects in ray tracers.
+
+### E2. Transparency and drawing order
+
+Godot draws in passes:
+
+1. **Opaque** objects (the Sun's surface, the region dots), front to back.
+   They write **depth** (distance per pixel), so anything behind them is
+   discarded cheaply later. Forward+ first renders a **depth pre-pass**.
+2. **Transparent** objects (everything with `blend_mix`/`blend_add` or
+   `ALPHA`), sorted **back to front** per object, tested against the depth of
+   the opaque pass but usually not writing it (`depth_draw_never`).
+
+Blending formulas:
+
+```
+blend_mix:  colour = source · α + destination · (1 − α)     → order matters
+blend_add:  colour = source + destination                   → order doesn't matter
+```
+
+Where the order between transparent layers must be fixed, `render_priority`
+overrides the sorting (higher = drawn later): corona −1, clouds 0,
+chromosphere and source surface 1, field lines and label boxes 2, label text
+3–4.
+
+A real bug from this project: thin field lines drawn in the **opaque** pass
+came out dashed, because the depth pre-pass and the line's own depth test
+disagreed on some pixels. Moving them into the transparent pass (the line
+material uses alpha transparency, `sun_system.gd → _line_mat`) fixed it.
+
+*Elsewhere:* sorting transparent objects is a classic unsolved problem of
+real-time graphics (order-independent transparency is an active research
+topic). Additive blending avoids it, which is one reason particle effects use
+it so much.
+
+### E3. Post-processing: glow and tone mapping (`main.gd → _apply_environment`)
+
+```gdscript
+environment.glow_enabled = explore and pic.value("glow") > 0.0
+environment.glow_hdr_threshold = 1.0                   # only pixels brighter than "white" glow
+environment.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
+for i in 7:
+	environment.set_glow_level(i, [0.0, 0.6, 1.0, 1.0, 0.8, 0.6 if powerful else 0.0, 0.0][i])
+environment.tonemap_mode = Environment.TONE_MAPPER_ACES if explore else Environment.TONE_MAPPER_LINEAR
+environment.tonemap_exposure = pic.value("brightness")
+```
+
+After all objects are drawn, Godot processes the whole HDR image:
+
+- **Glow (bloom)**: take the pixels above the threshold, make smaller and
+  smaller blurred copies (each level half the resolution: a **mip pyramid**),
+  weight the levels (`set_glow_level`: which sizes of halo), and blend them
+  back over the image. Big blurs are cheap at low resolution. Because the
+  threshold is 1.0, only what the shaders deliberately pushed above 1 (active
+  regions, field-line cores, the rim) glows.
+- **Tone mapping**: ACES is a film-like S-curve that compresses highlights and
+  lets very bright colours turn white; *Linear* just clips at 1, which keeps
+  the colour tables exact for Science style.
+- **Exposure** multiplies everything before tone mapping (the *Brightness*
+  slider), like a camera's exposure.
+
+*Elsewhere:* every game since ~2005 uses bloom and tone mapping; the mip
+pyramid is the same structure as image pyramids in computer vision and the
+two-band blending of the pipeline.
+
+### E4. A user interface rendered into a texture (`world_panel.gd`)
+
+In VR there is no screen to put a 2-D panel on, so the panel is drawn into a
+**render target** and shown on a quad in the room:
+
+```gdscript
+viewport = SubViewport.new()                         # an off-screen canvas
+viewport.size = ControlPanel.PANEL_SIZE
+viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+viewport.add_child(panel)                            # the normal 2-D panel draws into it
+…
+mat.albedo_texture = viewport.get_texture()          # … and the quad shows it as a texture
+```
+
+Interaction goes the other way: the controller's ray is intersected with the
+quad (`intersect`: transform the ray into the quad's frame, where the quad is
+the plane z = 0), the hit point is converted into panel **pixels**, and fake
+mouse events are sent into the viewport (`pointer_move`, `pointer_button`). The
+panel doesn't know it is in VR.
+
+*Elsewhere:* render-to-texture makes in-game monitors and security cameras,
+mirrors, portals (Portal), minimaps, and nearly every VR user interface.
+
+### E5. Cameras: orbiting and an off-centre view (`desktop_rig.gd`)
+
+The desktop camera **orbits** the Sun: its position is the Sun's position plus
+a direction from two angles (`_yaw`, `_pitch`: spherical coordinates) times a
+distance; `Basis.looking_at` points it at the Sun.
+
+The panel covers the right part of the window, so the Sun would sit off-centre
+in the visible part. `camera.h_offset` shifts the **projection window**
+sideways (an off-axis projection) without turning the camera: the Sun moves to
+the centre of the uncovered area, and nothing else changes.
+
+*Elsewhere:* orbit cameras are in every 3-D editor and viewer; off-axis
+projections are used for CAVE projection rooms, head-tracked displays, tiled
+video walls, and the two eyes of a VR headset (each eye's projection is
+off-centre).
+
+### E6. VR specifics
+
+- **Two views per frame.** Godot renders both eyes with **multiview** (one
+  pass, two sets of view and projection matrices). Everything computed in view
+  space (ribbons, parallax, the corona) is automatically correct per eye.
+- **Frame budget.** 72–90 frames per second, i.e. 11–14 ms for both eyes,
+  every frame, or the user feels sick. Hence the *Performance* quality: fewer
+  field lines, no relief, no parallax, less glow, a coarser sphere, 2× instead
+  of 4× MSAA (multisample anti-aliasing: smooth triangle edges by testing
+  several sample points per pixel).
+- **Real depth matters more than in a picture.** Bump mapping looks flat in
+  stereo; parallax mapping and the separate cloud sphere give each eye a
+  different image, which is what makes depth visible.
+
+### E7. Where the time goes, and how to find out
+
+Rough costs per frame, most expensive first:
+
+1. the **surface fragment shader** on *Powerful*: per pixel up to 20 parallax
+   steps × `level()` (2–4 texture reads each), plus relief (4 more `level`
+   calls), plus 3 `plasma` calls (each 3 + 3 noise evaluations of 8 hashed
+   corners). Its cost grows with the number of pixels the Sun covers: close up
+   in VR it is the bottleneck.
+2. **bloom** (several full-screen passes at decreasing resolution),
+3. the **ribbons** (many thin overlapping triangles: "overdraw"),
+4. everything else.
+
+Godot's tools to check: *Debugger → Monitors* (frame time, draw calls),
+*Debugger → Visual Profiler* (GPU time per pass), and the command-line option
+`--stats` of this project (frames per second during playback).
+
+> **Try it.** Run with `--stats --play`, then again with
+> `--quality=performance`, and compare the frame rate. Then zoom in until the
+> Sun fills the window and compare again: that's the fragment shader's share.
+
+---
+
+## Part F. Reading list
+
+- **The Book of Shaders** (Gonzalez Vivo & Lowe), thebookofshaders.com:
+  shaders from zero, noise, patterns; interactive.
+- **Inigo Quilez, articles** (iquilezles.org/articles): noise, domain warping,
+  ray marching, signed distance functions; the most cited source of shader
+  tricks.
+- **Godot docs: Shading language and Spatial shaders**
+  (docs.godotengine.org): every built-in and render mode.
+- **Real-Time Rendering**, 4th ed. (Akenine-Möller et al., 2018): the
+  reference book; chapters on transforms, texturing (incl. bump and parallax
+  mapping), transparency, tone mapping, billboards.
+- **LearnOpenGL** (learnopengl.com): the pipeline, coordinate systems, normal
+  mapping, parallax mapping, HDR, bloom, step by step with code.
+- **Scratchapixel** (scratchapixel.com): ray-sphere intersection, rasterisation
+  and the maths behind them.
+- **GPU Gems** (free on NVIDIA's developer site): chapters on improved Perlin
+  noise, per-pixel displacement mapping, atmospheric scattering.
+- Papers behind specific parts: Blinn 1978 (bump mapping), Perlin 1985 and 2002
+  (noise), Tatarchuk 2006 (parallax occlusion mapping), Lorensen & Cline 1987
+  (marching cubes), Stalling et al. 1997 (illuminated field lines), Reinhard et
+  al. 2002 (tone mapping).
+- Part 2 of the course (`sun-viewer-self-guided/part2/`): chapters 14–18 and
+  their exercises build several of these pieces yourself.

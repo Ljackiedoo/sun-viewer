@@ -18,6 +18,7 @@ and draws them (`scripts/`, `shaders/`). A snapshot is a folder of `.npy`
 arrays plus `manifest.json`.
 
 **How it all works, file by file and why: [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md).**
+**The rendering in depth, shader by shader: [docs/GRAPHICS_GUIDE.md](docs/GRAPHICS_GUIDE.md).**
 
 ## Running
 

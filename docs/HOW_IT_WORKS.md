@@ -2,7 +2,9 @@
 
 This document explains the whole project in one place: what each part does,
 why it is built that way, and how the parts fit together. It is meant to be
-read from top to bottom once (about an hour), then used as a map.
+read from top to bottom once (about an hour), then used as a map. The
+rendering side is explained in much more detail, line by line, in
+[GRAPHICS_GUIDE.md](GRAPHICS_GUIDE.md).
 
 Contents
 
