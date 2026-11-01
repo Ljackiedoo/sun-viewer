@@ -34,6 +34,9 @@ var _cards_box: VBoxContainer
 var _about_title: Label
 var _about_text: Label
 var _about_source: Label
+var _about_look_for: Label
+var _about_terms: VBoxContainer   # foldable "What is …?" rows of the chosen layer
+var _about_terms_key := ""         # layer whose terms are shown
 var _legend_bar: TextureRect
 var _legend_lo: Label
 var _legend_hi: Label
@@ -167,26 +170,32 @@ func _build_welcome(parent: Control) -> void:
 	_welcome = UiKit.card(parent, Color(1, 1, 1, 0.05))
 	var v := VBoxContainer.new()
 	_welcome.add_child(v)
-	v.add_child(UiKit.label("This is the Sun on the date shown above, built from real telescope images.",
-		FONT, TEXT, true))
-	v.add_child(UiKit.label("• Point at it to find out what you are looking at.\n"
-		+ "• Hold the grip (right mouse button on a computer) to turn it.\n"
+	v.add_child(UiKit.label("• Point at the Sun it to see more details.\n"
+		+ "• Hold the trigger (right mouse button on a computer) to turn it.\n"
 		+ "• Press Play to watch the days go by.", FONT - 1, MUTED, true))
 	var ok := UiKit.button(v, "OK", func(): _welcome.visible = false)
 	ok.size_flags_horizontal = Control.SIZE_SHRINK_END
 
 
+## "What you see": a primer on the Sun's layers, one card per surface layer,
+## and below them what the chosen layer shows, what to look for and its terms.
 func _build_layers(box: VBoxContainer) -> void:
+	UiKit.fold(box, LayerInfo.PRIMER_TITLE, LayerInfo.PRIMER)
 	_cards_box = VBoxContainer.new()
 	_cards_box.add_theme_constant_override("separation", 6)
 	box.add_child(_cards_box)
 	var about := UiKit.card(box, Color(1, 1, 1, 0.04))
 	var v := VBoxContainer.new()
 	about.add_child(v)
-	_about_title = UiKit.label("", FONT, ACCENT)
+	_about_title = UiKit.label("", FONT, ACCENT, true)
 	v.add_child(_about_title)
 	_about_text = UiKit.label("", FONT - 1, TEXT, true)
 	v.add_child(_about_text)
+	_about_look_for = UiKit.label("", FONT - 1, TEXT, true)
+	v.add_child(_about_look_for)
+	_about_terms = VBoxContainer.new()
+	_about_terms.add_theme_constant_override("separation", 0)
+	v.add_child(_about_terms)
 	_about_source = UiKit.label("", SMALL, MUTED, true)
 	v.add_child(_about_source)
 
@@ -505,6 +514,14 @@ func _update_about() -> void:
 	var info := LayerInfo.layer(key)
 	_about_title.text = "About this view: " + info["title"]
 	_about_text.text = info["text"]
+	_about_look_for.text = "Look for: " + info["look_for"]
+	_about_look_for.visible = info["look_for"] != ""
+	if _about_terms_key != key:                  # rebuilding would fold open answers again
+		_about_terms_key = key
+		for c in _about_terms.get_children():
+			c.queue_free()
+		for t in info["terms"]:
+			UiKit.fold(_about_terms, LayerInfo.TERMS[t][0], LayerInfo.TERMS[t][1])
 	_about_source.text = "Data: " + info["source"]
 	var s := app.current_snapshot()
 	if key == "br_surface" and s != null and s.manifest.has("magnetogram"):

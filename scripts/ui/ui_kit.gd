@@ -77,6 +77,32 @@ static func toggle(parent: Control, title: String, explanation: String, on: bool
 	return m
 
 
+## A question (flat button) that unfolds its answer below it, e.g. "What is a
+## coronal loop?". Folded at the start; no popup, so it works in VR too.
+static func fold(parent: Control, question: String, answer: String) -> Control:
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 0)
+	parent.add_child(v)
+	var b := Button.new()
+	b.flat = true
+	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	b.add_theme_font_size_override("font_size", FONT - 1)
+	b.add_theme_color_override("font_color", ACCENT)
+	b.add_theme_color_override("font_hover_color", ACCENT.lightened(0.3))
+	v.add_child(b)
+	var m := MarginContainer.new()
+	m.add_theme_constant_override("margin_left", 22)
+	m.add_theme_constant_override("margin_bottom", 4)
+	m.add_child(label(answer, FONT - 1, TEXT, true))
+	v.add_child(m)
+	var set_open := func(o: bool) -> void:
+		m.visible = o
+		b.text = ("▾  " if o else "▸  ") + question
+	set_open.call(false)
+	b.pressed.connect(func(): set_open.call(not m.visible))
+	return v
+
+
 ## A row of buttons of which exactly one is pressed (the first at the start).
 static func segmented(parent: Control, labels: Array, on_select: Callable) -> Array[Button]:
 	var row := HBoxContainer.new()

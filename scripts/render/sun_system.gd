@@ -295,16 +295,22 @@ func display_layers() -> Array:
 	return out
 
 
-## Surface layer keys available now (the composite only in Explore style).
+## Surface layer keys available now (the composite only in Explore style), in
+## the order the panel explains them: the combined view, then from the surface
+## upward (304 Å lower atmosphere, 171 Å loops, 193 Å corona), the magnetic map last.
 func surface_layers() -> Array[String]:
 	var out: Array[String] = []
 	if snapshot == null:
 		return out
 	if style == Style.EXPLORE and snapshot.has_layer("euv_304") and snapshot.has_layer("euv_171"):
 		out.append(COMPOSITE)
+	var rest: Array[String] = []
 	for key in snapshot.layer_names():
 		if snapshot.layer_meta(key).get("kind") in ["euv", "magnetogram"]:
-			out.append(key)
+			rest.append(key)
+	var order := ["euv_304", "euv_171", "euv_193", "br_surface"]
+	rest.sort_custom(func(a, b): return (order.find(a) if a in order else 99) < (order.find(b) if b in order else 99))
+	out.append_array(rest)
 	return out
 
 

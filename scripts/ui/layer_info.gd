@@ -3,73 +3,160 @@ extends RefCounted
 ## Plain-language descriptions of everything the viewer can show, for people
 ## who have never seen solar data. One place, so wording stays consistent
 ## between the panel, the legend and the pointer read-out.
+##
+## Writing rules: plain word first, technical term in brackets; every term
+## explained where it is used (TERMS, shown as foldable "What is …?" rows);
+## say what to look for; scale in familiar comparisons; numbers rounded.
 
-## Surface layers: title, one-line subtitle, longer explanation, instrument
-## line (small print), legend ends.
+## Shown at the top of "What you see": every layer text builds on it.
+const PRIMER_TITLE := "The Sun's layers: what the views show"
+const PRIMER := ("The Sun has no solid surface. What we call its surface, the photosphere, is the "
+	+ "layer from which visible light escapes, at about 5 500 °C. Above it lies a thin layer, "
+	+ "the chromosphere (about 2 000 km thick, at most about 20 000 °C). Then, in a narrow "
+	+ "transition region, the temperature jumps to over a million degrees: the corona, which "
+	+ "reaches millions of kilometres into space. Why the corona is so much hotter than the "
+	+ "surface below it is still one of the big open questions about the Sun.\n\n"
+	+ "Each view shows one of these layers. The hotter a gas is, the more electrons its atoms "
+	+ "lose, and each kind of atom with each number of missing electrons gives off light at its "
+	+ "own wavelengths. So a telescope tuned to one wavelength sees only gas of about one "
+	+ "temperature: it works like a thermometer. This light is extreme ultraviolet, 20 to 40 "
+	+ "times shorter in wavelength than visible light. Earth's atmosphere absorbs it, so it can "
+	+ "only be observed from space.")
+
+## Surface layers: title (plain word, term in brackets), subtitle (where /
+## how hot), text (what you see and why), look_for (what to find on the Sun
+## now), terms (keys of TERMS, shown as "What is …?"), source (small print),
+## legend ends.
 const LAYERS := {
 	"sun": {
-		"title": "Combined view",
-		"subtitle": "Two ultraviolet images, coloured orange",
-		"text": "Two of SDO's ultraviolet images laid over each other and coloured in warm tones, "
-			+ "the way the Sun is often shown in films. The colours are chosen for the look; the "
-			+ "pattern of bright and dark is real. The bright patches are active regions, where "
-			+ "sunspots and flares come from.",
+		"title": "Lower atmosphere + loops",
+		"subtitle": "Two images in one, recoloured",
+		"text": "The grainy surface comes from the lower-atmosphere image, the bright arches from "
+			+ "the loops image. Together they show the Sun the way many NASA pictures do. The "
+			+ "orange colours are chosen for the look; the pattern of bright and dark is real.",
+		"look_for": "Bright arches over the grainy lower atmosphere: they gather above active "
+			+ "regions, where flares start.",
+		"terms": ["chromosphere", "loop", "active_region"],
 		"source": "SDO/AIA 304 Å and 171 Å, combined and recoloured",
 		"legend": ["dim", "bright"],
 	},
+	"euv_304": {
+		"title": "Lower atmosphere (chromosphere)",
+		"subtitle": "Where the heating starts · about 50 000 °C",
+		"text": "A thin layer right above the visible surface. Its net-like, grainy pattern "
+			+ "outlines where small magnetic fields gather at the surface. This image shows "
+			+ "helium at the top of the chromosphere, where it turns into the much hotter corona.",
+		"look_for": "Long dark threads on the disc (filaments), and bright clouds hanging over the "
+			+ "edge of the Sun (prominences): the same thing seen from above and from the side.",
+		"terms": ["chromosphere", "filament", "views"],
+		"source": "SDO/AIA 304 Å, helium that has lost one of its two electrons (He II)",
+		"legend": ["faint", "bright"],
+	},
 	"euv_171": {
-		"title": "Coronal loops",
-		"subtitle": "Gas at about 600 000 °C",
-		"text": "Hot gas in the lower corona collects along magnetic field lines, so this image "
-			+ "shows the shape of the field directly: arcs of glowing gas above sunspot groups. "
-			+ "The light is extreme ultraviolet, which our eyes cannot see. The gold colour is "
-			+ "the colour NASA uses for this channel.",
-		"source": "SDO/AIA 171 Å (iron, Fe IX), extreme ultraviolet",
+		"title": "Magnetic loops (coronal loops)",
+		"subtitle": "In the corona · about 600 000 °C",
+		"text": "The Sun's gas is electrically charged, so it can flow along magnetic field lines "
+			+ "but hardly across them. The field lines fill with hot gas and light up, like iron "
+			+ "filings showing the field of a magnet. That is why this view shows the shape of "
+			+ "the Sun's magnetic field directly.",
+		"look_for": "Bundles of bright arches above active regions. Compare them with the field "
+			+ "lines the model draws.",
+		"terms": ["loop", "active_region", "views"],
+		"source": "SDO/AIA 171 Å, iron that has lost 8 electrons (Fe IX). The gold colour is the "
+			+ "one NASA uses for this channel.",
 		"legend": ["faint", "bright"],
 	},
 	"euv_193": {
-		"title": "Corona",
-		"subtitle": "The outer atmosphere, about 1.5 million °C",
-		"text": "The corona is far hotter than the visible surface (about 5 500 °C); why is "
-			+ "still being researched. Dark areas are coronal holes: there the magnetic field "
-			+ "reaches out into space, and gas escapes along it as the fast solar wind.",
-		"source": "SDO/AIA 193 Å (iron, Fe XII), extreme ultraviolet",
+		"title": "Hot outer atmosphere (corona)",
+		"subtitle": "About 1.5 million °C · in flares far hotter",
+		"text": "The corona is the Sun's outer atmosphere, far hotter than the surface. This view "
+			+ "shows its hotter gas: bright above active regions, missing in large dark areas, "
+			+ "the coronal holes. During flares it also shows gas at about 20 million °C.",
+		"look_for": "Dark coronal holes, often near the poles, and the brightest spots above "
+			+ "active regions, where flares go off.",
+		"terms": ["corona", "coronal_hole", "flare", "views"],
+		"source": "SDO/AIA 193 Å, iron that has lost 11 electrons (Fe XII); in flares also Fe XXIV",
 		"legend": ["coronal hole", "bright"],
 	},
-	"euv_304": {
-		"title": "Chromosphere",
-		"subtitle": "Just above the surface, about 50 000 °C",
-		"text": "A thin layer between the visible surface and the corona. Its grainy pattern "
-			+ "follows the many small magnetic fields at the surface. Clouds of cooler gas held "
-			+ "up by magnetic fields (prominences) also show up in this channel.",
-		"source": "SDO/AIA 304 Å (helium, He II), extreme ultraviolet",
-		"legend": ["faint", "bright"],
-	},
 	"br_surface": {
-		"title": "Magnetic map",
-		"subtitle": "The magnetic field at the surface",
-		"text": "Measured by the GONG telescopes on Earth or, when their data are not available, "
-			+ "by the HMI instrument on the SDO spacecraft. White: the field points "
-			+ "out of the Sun; black: it points in. Every closed field line starts in a white "
-			+ "area and ends in a black one. In sunspots the field is several thousand times "
-			+ "stronger than Earth's.",
-		"source": "NSO GONG synoptic magnetogram (radial field, gauss)",
+		"title": "Magnetic field at the surface",
+		"subtitle": "White: field points out · black: field points in",
+		"text": "A map of the magnetic field at the visible surface, measured from Earth (the GONG "
+			+ "telescopes) or, when their data are not available, from the SDO spacecraft (HMI). "
+			+ "Every magnetic loop starts in a white area and ends in a black one. All field "
+			+ "lines in this viewer are calculated from this map.",
+		"look_for": "Pairs of white and black patches: active regions, the feet of the loops "
+			+ "in the other views.",
+		"terms": ["magnetogram", "sunspot", "active_region"],
+		"source": "NSO GONG or SDO/HMI synoptic magnetogram (radial field, gauss)",
 		"legend": ["inward", "outward"],
 	},
 }
 
-## Toggles and overlays.
+## Short explanations of the terms the layer texts use: [question, answer].
+const TERMS := {
+	"chromosphere": ["What is the chromosphere?",
+		"The thin layer between the visible surface and the corona, about 2 000 km thick. Its "
+		+ "name means \"colour sphere\" in Greek: during a total eclipse it flashes red at the "
+		+ "edge of the Moon for a few seconds."],
+	"filament": ["What are filaments and prominences?",
+		"Clouds of gas about 100 times cooler and denser than the corona around them, held up "
+		+ "by magnetic fields, sometimes for weeks. Seen against the disc they look like dark "
+		+ "threads (filaments); seen at the edge they glow (prominences). When one erupts, its "
+		+ "gas can be thrown into space."],
+	"loop": ["What is a coronal loop?",
+		"An arch where the magnetic field leaves the surface in one spot and goes back in "
+		+ "nearby, filled with glowing hot gas. Large loops are over 100 000 km high: about "
+		+ "eight Earths stacked on top of each other."],
+	"active_region": ["What is an active region?",
+		"An area of strong, concentrated magnetic field, often with sunspots. Flares and "
+		+ "eruptions start here. Active regions live for days to weeks, and there are many "
+		+ "more of them near the maximum of the Sun's 11-year cycle."],
+	"corona": ["What is the corona?",
+		"The Sun's outer atmosphere: over a million degrees hot, but so thin that it is about a "
+		+ "million times fainter than the surface. Without special telescopes (coronagraphs) "
+		+ "it can only be seen during a total eclipse, as a pearly glow around the Moon. Its "
+		+ "name means \"crown\"."],
+	"coronal_hole": ["What is a coronal hole?",
+		"An area where the magnetic field does not loop back but reaches out into space. Gas "
+		+ "escapes along it as the fast solar wind (about 750 km/s; it reaches Earth in two to "
+		+ "three days). With little hot gas left, the area looks dark."],
+	"flare": ["What is a flare?",
+		"A sudden release of magnetic energy that heats gas to tens of millions of degrees "
+		+ "within minutes. Flares are classed by their X-ray brightness: A, B, C, M and X, "
+		+ "each class ten times stronger than the one before."],
+	"sunspot": ["What is a sunspot?",
+		"A spot where a strong magnetic field blocks the heat flowing up from inside, so it is "
+		+ "cooler (about 4 000 °C) and looks dark. Sunspots can be larger than Earth, and their "
+		+ "field is several thousand times stronger than Earth's. (This map is smoothed, so it "
+		+ "shows weaker values.)"],
+	"magnetogram": ["How is the magnetic field measured?",
+		"A magnetic field slightly splits the colours (spectral lines) of the light the gas "
+		+ "gives off. Telescopes measure that splitting at every point of the visible side. "
+		+ "The Sun turns once in about 27 days, so a map of the whole Sun is put together from "
+		+ "several weeks of observations."],
+	"views": ["Why does each view look so different?",
+		"Each one shows gas of a different temperature, at a different height. A hotter gas "
+		+ "makes its atoms lose more electrons, and each kind of atom then gives off light at "
+		+ "its own wavelengths. A telescope tuned to one wavelength sees only that gas."],
+}
+
+## Toggles and overlays: [title, one-line explanation].
 const FEATURES := {
 	"field_lines": ["Magnetic field lines",
-		"Calculated from the magnetic map with a simple model of the corona (PFSS)."],
+		"Calculated from the magnetic map with a simple model of the corona (PFSS), which assumes "
+		+ "no electric currents flow there."],
 	"closed": ["Loops", "Field lines that leave the Sun and come back to it."],
 	"open": ["Open field", "Field lines that reach out into space. The solar wind flows along them."],
 	"current_sheet": ["Current sheet",
 		"Where the Sun's magnetic field changes direction. In reality it reaches far beyond Earth's orbit."],
 	"clouds": ["Bright clouds",
-		"The hottest, brightest gas drawn as a layer floating just above the surface, casting shadows on it."],
+		"The brightest loops (from the 171 Å image), drawn as a layer floating just above the "
+		+ "surface and casting shadows on it. Its height is chosen for the look."],
 	"corona": ["Glow around the Sun",
-		"The faint outer corona, shaped by the magnetic field. From Earth it is only visible during a total eclipse."],
+		"A picture of the faint outer corona, drawn from the magnetic model, not from images: "
+		+ "brighter above loops, darker above coronal holes. The real one can be seen only during "
+		+ "a total eclipse or with a coronagraph."],
 	"animate": ["Motion",
 		"Light pulses run along the field lines from + to − and the surface flickers. This is decoration, not measured motion."],
 	"earth": ["Direction to Earth", "We see the Sun from this side. Earth is 215 solar radii away."],
@@ -103,7 +190,8 @@ const EVENTS := [
 
 
 static func layer(key: String) -> Dictionary:
-	return LAYERS.get(key, {"title": key, "subtitle": "", "text": "", "source": "", "legend": ["low", "high"]})
+	return LAYERS.get(key, {"title": key, "subtitle": "", "text": "", "look_for": "", "terms": [],
+		"source": "", "legend": ["low", "high"]})
 
 
 ## Events within `window_days` of a unix time.
