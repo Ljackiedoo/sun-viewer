@@ -11,15 +11,24 @@
 //            animated shimmer. Purely presentational; the hover read-out still
 //            reports the data values.
 // Both cross-fade from the previous snapshot while `blend` goes 0 -> 1.
+//
+// Stereo (VR): everything that depends on where the viewer is uses the
+// position of the eye being drawn (eye_position()), not the centre of the
+// head. Both eyes are drawn in one pass (multiview); CAMERA_POSITION_WORLD is
+// the same for both, so depth computed from it would be identical in the two
+// images and read as flat paint on a ball.
+//
+// Textures are mipmapped and read with explicit derivatives (textureGrad):
+// a head in VR never stops moving, and unfiltered minification sparkles.
 shader_type spatial;
 render_mode unshaded, cull_back;
 
 // --- data (current and previous snapshot) ------------------------------------
 // Single-channel float textures, row 0 = north, column 0 = lon 0.
-uniform sampler2D data_tex : filter_linear, repeat_enable;       // selected layer
-uniform sampler2D data_prev : filter_linear, repeat_enable;
-uniform sampler2D comp_tex : filter_linear, repeat_enable;       // composite 2nd channel (171)
-uniform sampler2D comp_prev : filter_linear, repeat_enable;
+uniform sampler2D data_tex : filter_linear_mipmap_anisotropic, repeat_enable;       // selected layer
+uniform sampler2D data_prev : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D comp_tex : filter_linear_mipmap_anisotropic, repeat_enable;       // composite 2nd channel (171)
+uniform sampler2D comp_prev : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D age_tex : filter_linear, repeat_enable;
 uniform sampler2D synth_tex : filter_linear, repeat_enable;      // 1 = synthesised
 uniform float blend = 1.0;                // 0 = previous snapshot, 1 = current
@@ -42,6 +51,11 @@ uniform float contrast = 0.6;             // extra contrast of the colour scale 
 // to white: colour and structure survive in active regions. 0 = off.
 uniform float highlight_detail = 0.8;
 uniform float relief = 0.6;               // 0 = flat
+// Relief is lit from a direction fixed in the room (world space), so the
+// shading stays put when the head turns or tilts: it reads as shape, not as
+// a pattern painted on the glass. Tilted towards each surface point's own
+// horizon, so the Sun as a whole is not shaded like a lit planet.
+uniform vec3 light_world = vec3(-0.35, 1.0, 0.3);
 uniform float limb_brightening = 0.6;
 uniform vec3 rim_color : source_color = vec3(1.0, 0.55, 0.2);
 uniform float rim_strength = 1.4;
@@ -55,11 +69,6 @@ uniform float boil_speed = 0.08;
 uniform int depth_steps = 0;              // 0 = off
 uniform float depth_scale = 0.02;         // depth of the darkest lanes, in R_sun
 uniform float depth_darkening = 0.5;      // deep regions are shaded darker
-// Clouds (sun_clouds.gdshader) float above the surface; their shadows fall here.
-uniform float cloud_height = 0.015;       // R_sun above the surface
-uniform float cloud_threshold = 0.42;
-uniform float cloud_softness = 0.35;
-uniform float cloud_shadow = 0.0;         // 0 = no shadows
 
 // --- overlays ----------------------------------------------------------------
 uniform bool show_age = false;
@@ -98,16 +107,17 @@ float scale_top(float t) {
 	return t < k ? t : k + (1.0 - k) * (1.0 - exp(-(t - k) / (1.0 - k)));
 }
 
-// Value in 0..1 at uv (NaN-aware), cross-faded between snapshots.
-float level(vec2 uv) {
-	float a = texture(data_tex, uv).r;
-	float b = texture(data_prev, uv).r;
+// Value in 0..1 at uv (NaN-aware), cross-faded between snapshots. `g` holds
+// the uv derivatives (dx, dy) that pick the mipmap level.
+float level(vec2 uv, vec4 g) {
+	float a = textureGrad(data_tex, uv, g.xy, g.zw).r;
+	float b = textureGrad(data_prev, uv, g.xy, g.zw).r;
 	if (isnan(b) || blend >= 0.999) b = a;
 	if (isnan(a)) return -1.0;
 	float t = mix(map_value(b, display_range, scale_mode), map_value(a, display_range, scale_mode), blend);
 	if (use_composite) {
-		float c = texture(comp_tex, uv).r;
-		float cp = texture(comp_prev, uv).r;
+		float c = textureGrad(comp_tex, uv, g.xy, g.zw).r;
+		float cp = textureGrad(comp_prev, uv, g.xy, g.zw).r;
 		if (isnan(cp) || blend >= 0.999) cp = c;
 		if (!isnan(c)) {
 			float tc = mix(map_value(cp, comp_range, 0), map_value(c, comp_range, 0), blend);
@@ -115,22 +125,6 @@ float level(vec2 uv) {
 		}
 	}
 	return scale_top(t);
-}
-
-// Brightness of the cloud source (171 A in the composite, else the layer itself), 0..1.
-float cloud_level(vec2 uv) {
-	if (!use_composite) {
-		return level(uv);
-	}
-	float c = texture(comp_tex, uv).r;
-	float cp = texture(comp_prev, uv).r;
-	if (isnan(cp) || blend >= 0.999) cp = c;
-	if (isnan(c)) return 0.0;
-	return clamp(mix(map_value(cp, comp_range, 0), map_value(c, comp_range, 0), blend), 0.0, 1.0);
-}
-
-float cloud_density(vec2 uv) {
-	return smoothstep(cloud_threshold, cloud_threshold + cloud_softness, cloud_level(uv));
 }
 
 vec2 lonlat_uv(vec3 p) {
@@ -143,7 +137,9 @@ vec2 lonlat_uv(vec3 p) {
 
 // Boiling plasma cells: domain-warped turbulence, inverted so that bright
 // cells are separated by dark lanes (like granulation). Returns ~0..1.
-float plasma(vec3 p, float t) {
+// `fp` is the size of a pixel on the unit sphere: octaves finer than about
+// two pixels fade out instead of flickering.
+float plasma(vec3 p, float t, float fp) {
 	vec3 q = p * detail_scale;
 	vec3 w = vec3(gnoise_quintic(q * 0.45 + vec3(0.0, 0.0, t)),
 	              gnoise_quintic(q * 0.45 + vec3(5.2, 1.3, t)),
@@ -151,9 +147,12 @@ float plasma(vec3 p, float t) {
 	q += w * 1.6;
 	float f = 0.0;
 	float amp = 0.55;
+	float freq = detail_scale;
 	for (int o = 0; o < 3; o++) {
-		f += amp * abs(gnoise_quintic(q + vec3(0.0, 0.0, t * (1.0 + float(o)))));
+		float keep = 1.0 - smoothstep(0.2, 0.45, freq * fp);
+		f += amp * mix(0.35, abs(gnoise_quintic(q + vec3(0.0, 0.0, t * (1.0 + float(o))))), keep);
 		q *= 2.07;
+		freq *= 2.07;
 		amp *= 0.5;
 	}
 	return clamp(1.0 - 1.7 * f, 0.0, 1.0);
@@ -164,18 +163,29 @@ void fragment() {
 	float lon = atan(p.y, p.x);
 	float lat = asin(clamp(p.z, -1.0, 1.0));
 	vec2 uv = lonlat_uv(p);
-	float t = level(uv);
+	// uv derivatives for the mip level. Where longitude wraps, uv.x jumps from 1
+	// to 0 between neighbouring pixels; the real change is that minus one turn.
+	vec2 gdx = dFdx(uv);
+	vec2 gdy = dFdy(uv);
+	gdx.x -= round(gdx.x);
+	gdy.x -= round(gdy.x);
+	vec4 g = vec4(gdx, gdy);
+	float t = level(uv, g);
 
 	mat3 to_view = mat3(VIEW_MATRIX) * mat3(MODEL_MATRIX);
 	vec3 n_geo = normalize(to_view * p);
 	float mu = clamp(dot(n_geo, normalize(VIEW)), 0.0, 1.0);
+	// The eye being drawn, in the Sun's (Carrington) frame.
+	vec3 eye_world = (INV_VIEW_MATRIX * vec4(EYE_OFFSET, 1.0)).xyz;
+	vec3 cam = (inverse(MODEL_MATRIX) * vec4(eye_world, 1.0)).xyz;
 
 	vec3 e_lon = vec3(-sin(lon), cos(lon), 0.0);
 	vec3 e_lat = vec3(-sin(lat) * cos(lon), -sin(lat) * sin(lon), cos(lat));
 	float depth = 0.0;                    // 0 = top of the height field, 1 = deepest
 	if (explore && depth_steps > 0 && t >= 0.0) {
 		// Parallax occlusion mapping in the local tangent frame (east, north, up).
-		vec3 cam = (inverse(MODEL_MATRIX) * vec4(CAMERA_POSITION_WORLD, 1.0)).xyz;
+		// Each eye marches its own ray, so the two images differ the way they
+		// would for a real sunken surface: stereo depth.
 		vec3 v = normalize(cam - carrington_pos);
 		float up = dot(v, p);
 		// Less depth towards the limb, where grazing rays would shift too far.
@@ -186,7 +196,7 @@ void fragment() {
 		vec2 step_uv = full / n;
 		vec2 cur = uv;
 		float cur_d = 0.0;
-		float map_d = 1.0 - max(level(cur), 0.0);
+		float map_d = 1.0 - max(level(cur, g), 0.0);
 		float prev_map = map_d;
 		float prev_d = 0.0;
 		for (int i = 0; i < 48; i++) {
@@ -197,7 +207,7 @@ void fragment() {
 			prev_d = cur_d;
 			cur += step_uv;
 			cur_d += 1.0 / n;
-			map_d = 1.0 - max(level(cur), 0.0);
+			map_d = 1.0 - max(level(cur, g), 0.0);
 		}
 		// Refine between the last two samples.
 		float after = map_d - cur_d;
@@ -206,7 +216,7 @@ void fragment() {
 		uv = mix(cur, cur - step_uv, w);
 		uv = vec2(fract(uv.x), clamp(uv.y, 0.0, 1.0));
 		depth = mix(cur_d, prev_d, w);
-		t = level(uv);
+		t = level(uv, g);
 	}
 
 	vec3 col;
@@ -215,38 +225,35 @@ void fragment() {
 	} else if (!explore) {
 		col = texture(colormap, vec2(t, 0.5)).rgb;
 	} else {
-		// Relief from two height fields, shaded with a light fixed relative to the
-		// viewer so structure reads as depth from anywhere:
+		// Relief from two height fields:
 		//   * the data itself (large scale: active regions, loops, coronal holes),
 		//   * animated plasma cells (small scale, purely decorative).
+		// The data gradient is taken over at least one pixel's footprint (and one
+		// texel), so far away it is smooth instead of noisy.
 		vec2 tex_size = vec2(textureSize(data_tex, 0));
-		vec2 duv = 1.0 / tex_size;
-		float k = relief * 6.0 * tex_size.x / 1024.0;
-		float tx = level(uv + vec2(duv.x, 0.0)) - level(uv - vec2(duv.x, 0.0));
-		float ty = level(uv - vec2(0.0, duv.y)) - level(uv + vec2(0.0, duv.y));
-		vec3 grad = k * (tx / max(cos(lat), 0.15) * e_lon + ty * e_lat);
+		vec2 duv = max(1.0 / tex_size, 0.5 * vec2(max(abs(gdx.x), abs(gdy.x)), max(abs(gdx.y), abs(gdy.y))));
+		// Slope per radian (lon: one turn of uv.x is TAU, lat: uv.y spans PI).
+		vec2 k = relief * 0.0736 / (2.0 * duv * vec2(TAU, PI));
+		float tx = level(uv + vec2(duv.x, 0.0), g) - level(uv - vec2(duv.x, 0.0), g);
+		float ty = level(uv - vec2(0.0, duv.y), g) - level(uv + vec2(0.0, duv.y), g);
+		vec3 grad = (k.x * tx / max(cos(lat), 0.15) * e_lon + k.y * ty * e_lat);
 		float cells = 0.5;
 		if (shimmer > 0.0) {
 			float tt = TIME * boil_speed;
 			float eps = 0.35 / detail_scale;
-			cells = plasma(p, tt);
-			float cx = plasma(normalize(p + e_lon * eps), tt);
-			float cy = plasma(normalize(p + e_lat * eps), tt);
+			float fp = length(fwidth(p));
+			cells = plasma(p, tt, fp);
+			float cx = plasma(normalize(p + e_lon * eps), tt, fp);
+			float cy = plasma(normalize(p + e_lat * eps), tt, fp);
 			grad += detail_relief * relief * ((cx - cells) * e_lon + (cy - cells) * e_lat) / (eps * detail_scale) * 0.6;
 		}
 		vec3 n_bump = normalize(p - grad);
-		vec3 n_v = normalize(to_view * n_bump);
-		vec3 light = normalize(vec3(-0.45, 0.55, 0.7));
-		float shade = mix(1.0, 0.5 + 0.8 * max(dot(n_v, light), 0.0), clamp(relief, 0.0, 1.0));
+		// World-fixed light, brought into the Sun's frame and tilted to 45 degrees
+		// above each point's horizon at most: only the bumps are shaded.
+		vec3 lm = normalize(transpose(mat3(MODEL_MATRIX)) * light_world);
+		vec3 l_loc = normalize(p + (lm - p * dot(lm, p)));
+		float shade = clamp(1.0 + 1.1 * relief * (dot(n_bump, l_loc) - dot(p, l_loc)), 0.3, 1.8);
 		shade *= 1.0 - depth_darkening * pow(depth, 1.5);          // deep lanes are darker
-		if (cloud_shadow > 0.0) {
-			// Shadow of the cloud layer: look up the clouds towards the light.
-			vec3 lm = normalize(transpose(to_view) * light);
-			float lup = max(dot(lm, p), 0.25);
-			vec2 ls = vec2(dot(lm, e_lon), dot(lm, e_lat)) / lup * cloud_height;
-			vec2 suv = uv + vec2(ls.x / (TAU * max(cos(lat), 0.15)), -ls.y / PI);
-			shade *= 1.0 - cloud_shadow * cloud_density(vec2(fract(suv.x), clamp(suv.y, 0.0, 1.0)));
-		}
 
 		// Plasma cells also modulate brightness, more on bright (active) areas.
 		float s = clamp(t + shimmer * 4.0 * (cells - 0.5) * (0.3 + 0.7 * t), 0.0, 1.0);

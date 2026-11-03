@@ -12,6 +12,12 @@
 //           (right ascension, declination), like a world map of the sky
 //   mode 1  procedural: random stars, a Milky Way band along the galactic plane
 //           and four nearby galaxies at their real positions; no texture memory
+//
+// With `catalog_stars` the individual stars are drawn by stars.gdshader as
+// crisp points (the ~26 000 brightest, at their real positions), and this
+// shader only paints what lies behind them: the map with its point-like stars
+// clipped down to their surroundings (what is left is the unresolved glow of
+// the Milky Way), or the procedural sky without its random stars.
 shader_type sky;
 
 #include "res://shaders/noise.gdshaderinc"
@@ -22,6 +28,7 @@ uniform sampler2D star_map : source_color, filter_linear_mipmap_anisotropic, rep
 uniform float brightness = 1.0;                 // the Picture slider "Stars and sky"
 uniform float map_gain = 1.0;                   // linear light of the map's white
 uniform vec3 base_color : source_color = vec3(0.004, 0.005, 0.01);
+uniform bool catalog_stars = false;
 
 // The galactic frame in ICRS (astropy): north galactic pole, galactic centre
 // (in Sagittarius) and galactic longitude 90 deg (= pole x centre).
@@ -46,7 +53,18 @@ vec3 star_map_color(vec3 d) {
 	vec2 dy = dFdy(uv);
 	dx.x -= round(dx.x);
 	dy.x -= round(dy.x);
-	return textureGrad(star_map, uv, dx, dy).rgb * map_gain;
+	if (!catalog_stars) {
+		return textureGrad(star_map, uv, dx, dy).rgb * map_gain;
+	}
+	// Star removal: a star is far brighter than the sky a few texels around
+	// it, the Milky Way's glow is not. So clip each pixel to a little above
+	// the average of its surroundings (a coarser mipmap); read one level
+	// softer than the screen needs, so what remains is smooth.
+	vec2 size = vec2(textureSize(star_map, 0));
+	float lod = log2(max(max(length(dx * size), length(dy * size)), 1.0));
+	vec3 fine = textureLod(star_map, uv, lod + 1.0).rgb;
+	vec3 around = textureLod(star_map, uv, lod + 3.5).rgb;
+	return min(fine, around * 1.35) * map_gain;
 }
 
 // ---------------------------------------------------------------- procedural
@@ -163,8 +181,11 @@ vec3 procedural_sky(vec3 d) {
 	}
 	vec3 galaxies = vec3(0.85, 0.85, 1.0) * (0.03 * m31 + 0.012 * m33 + 0.04 * lmc + 0.03 * smc);
 
-	// Bright stars everywhere; faint ones crowd into the band.
-	vec3 s = stars(d, 150.0, 0.12, 1.6) + stars(d, 400.0, 0.06 + 0.4 * disc, 0.5);
+	// Bright stars everywhere; faint ones crowd into the band. With the
+	// catalogue the real stars are drawn instead, plus a faint grain of
+	// unresolved ones along the band.
+	vec3 s = catalog_stars ? stars(d, 400.0, 0.4 * disc, 0.15)
+			: stars(d, 150.0, 0.12, 1.6) + stars(d, 400.0, 0.06 + 0.4 * disc, 0.5);
 	return milky_way + galaxies + s;
 }
 

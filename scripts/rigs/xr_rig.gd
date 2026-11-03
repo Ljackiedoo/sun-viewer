@@ -54,6 +54,13 @@ func _ready() -> void:
 	add_child(panel)
 	panel.position = Vector3(-0.5, 1.2, -0.55)
 	panel.rotation = Vector3(deg_to_rad(-10), deg_to_rad(35), 0)
+	for a in OS.get_cmdline_user_args():
+		if a == "--no-panel":
+			panel.visible = false          # clean figures
+		elif a.begins_with("--xr-origin="):
+			var v := a.trim_prefix("--xr-origin=").split_floats(",")
+			if v.size() == 3:
+				position = Vector3(v[0], v[1], v[2])   # debugging: stand somewhere else
 
 
 func _make_hand(side: String) -> Hand:
@@ -105,6 +112,9 @@ func _process(delta: float) -> void:
 	app.update_hover(reader.controller.global_position, -reader.controller.global_basis.z)
 	_update_grab()
 	_update_locomotion(delta)
+	# The floor patch stays under the user's feet.
+	var feet := camera.global_position
+	app.floor_grid.global_position = Vector3(feet.x, global_position.y, feet.z)
 
 
 func _update_pointer(h: Hand) -> void:
@@ -137,11 +147,14 @@ func _on_button(button: String, h: Hand, pressed: bool) -> void:
 				panel.pointer_button(h.panel_hit["pixel"], pressed)
 			elif pressed and not h.sun_hit.is_empty():
 				app.sun.add_seed(h.sun_hit["carrington"])
+				_buzz(h, 0.5, 0.06)
 			elif not pressed:
 				panel.pointer_button(Vector2(-1, -1), false)   # release outside the panel
 		"grip_click":
 			h.grip = pressed
 			_begin_grab()
+			if pressed:
+				_buzz(h, 0.3, 0.04)
 		"by_button", "menu_button":
 			if pressed and h.side == "left":
 				_toggle_panel()
@@ -227,6 +240,11 @@ func _toggle_panel() -> void:
 		fwd = fwd.normalized()
 		var pos := camera.global_position + fwd * 0.6 + Vector3(0, -0.2, 0)
 		panel.global_transform = Transform3D(Basis.looking_at(fwd), pos)
+
+
+## A short vibration: you feel the Sun when you grab it or trace a line.
+func _buzz(h: Hand, amplitude: float, seconds: float) -> void:
+	h.controller.trigger_haptic_pulse("haptic", 0.0, amplitude, seconds, 0.0)
 
 
 static func _unshaded(color: Color, transparent := false) -> StandardMaterial3D:

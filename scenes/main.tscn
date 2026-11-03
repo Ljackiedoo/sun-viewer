@@ -29,7 +29,7 @@ render_priority = -1
 shader = ExtResource("6_floor")
 shader_parameter/line_color = Color(0.35, 0.5, 0.75, 1)
 shader_parameter/spacing = 0.5
-shader_parameter/radius = 4.0
+shader_parameter/radius = 2.2
 
 [node name="Main" type="Node3D" unique_id=211412023]
 script = ExtResource("1_main")

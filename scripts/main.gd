@@ -6,6 +6,7 @@ extends Node3D
 ## Command line (after `--`):
 ##   --desktop               never try OpenXR
 ##   --xr-rig                use the VR rig even without a headset (debugging)
+##   --stereo                VR rig, both eyes side by side via MobileVR (multiview, debugging)
 ##   --screenshot=<file>     save a frame once the first snapshot is shown, then quit
 ##   --snapshot=<id>         start at this snapshot (e.g. 20170906T1200)
 ## View options, handy for reproducible figures:
@@ -18,7 +19,7 @@ extends Node3D
 ##   --quality=performance   for standalone headsets / integrated GPUs (default: powerful)
 ##   --no-animate            no pulses / shimmer / flow
 ##   --no-corona --no-sheet  hide the corona glow / the current sheet
-##   --no-clouds --no-depth  hide the cloud layer / the parallax depth
+##   --no-clouds --no-depth  hide the glowing atmosphere / the parallax depth
 ##   --no-panel              hide the desktop panel (clean figures)
 ##   --picture=glow:0,contrast:1   picture settings for this run (not saved; keys in picture_settings.gd)
 ##   --synthetic             show regions filled by texture synthesis
@@ -38,9 +39,17 @@ signal play_time_changed(unix_time: float)
 
 const XR_RIG := preload("res://scripts/rigs/xr_rig.gd")
 const DESKTOP_RIG := preload("res://scripts/rigs/desktop_rig.gd")
+const StarField := preload("res://scripts/render/star_field.gd")
 
-## Where the Sun sits in the room at start / on reset.
+## Where the Sun sits in the room at start / on reset (desktop: the orbit
+## camera frames it).
 const SUN_HOME := Transform3D(Basis.IDENTITY, Vector3(0, 1.35, -1.6))
+## In VR the Sun starts big and a little further away: a metre across, its
+## centre near eye height 2.6 m in front of you, so the field lines and the
+## glow reach out towards you and fill your view (a small ball close by reads
+## as a model on a table). Grab it with both hands to scale it.
+const SUN_HOME_XR := Transform3D(Basis.IDENTITY, Vector3(0, 1.5, -2.6))
+const XR_METRES_PER_RSUN := 0.5
 ## The real night sky (NASA SVS Deep Star Maps 2020; python/make_sky_texture.py).
 const SKY_MAP := "res://assets/sky/starmap_8k.jpg"
 
@@ -54,6 +63,7 @@ const SKY_MAP := "res://assets/sky/starmap_8k.jpg"
 var current_index := -1
 var playing := false
 var sky_map := false                    ## the real star map is shown (else the procedural sky)
+var stars: MeshInstance3D               ## StarField: the real stars as crisp points
 var rig: Node3D
 
 ## Continuous playback: solar time runs at `play_rate` days per second and
@@ -87,7 +97,6 @@ func _ready() -> void:
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		_args[kv[0]] = kv[1] if kv.size() > 1 else ""
 
-	sun.transform = SUN_HOME.scaled_local(Vector3.ONE * sun.metres_per_rsun)
 	library.snapshot_loaded.connect(_on_snapshot_loaded)
 	library.snapshot_failed.connect(func(s, why): push_warning("Snapshot %s failed: %s" % [s.id, why]))
 	library.library_changed.connect(_on_library_changed)
@@ -97,11 +106,20 @@ func _ready() -> void:
 	sun.settings_changed.connect(_apply_environment)
 	sun.prebuilt.connect(_on_prebuilt)
 	sun.meshes_invalidated.connect(_on_meshes_invalidated)
+	stars = StarField.new()
+	add_child(stars)
+	_sky_mat.set_shader_parameter("catalog_stars", stars.count > 0)
 	_apply_view_args()          # before the rig builds its panel, so the panel shows this state
 	rig = _create_rig()
+	if rig.name == "XRRig":
+		# In VR you stand where Earth is: the arrow would point at your face and
+		# sit in the middle of the Sun. The panel can bring it back.
+		sun.earth_marker.visible = false
 	add_child(rig)
-	# The floor grid is a comfort aid in VR; on the desktop it only clutters.
-	floor_grid.visible = rig.name == "XRRig"
+	reset_sun()
+	# The floor grid is a comfort aid in VR (a patch of ground under your feet
+	# that follows you); on the desktop it only clutters.
+	floor_grid.visible = in_vr()
 	_apply_environment()
 	if _args.has("play"):
 		set_playing.call_deferred(true)
@@ -114,6 +132,23 @@ func _ready() -> void:
 
 
 func _create_rig() -> Node3D:
+	if _args.has("stereo"):
+		# Debugging: render both eyes side by side through Godot's built-in
+		# MobileVR interface. It uses the same multiview path as a headset
+		# (one pass, two views, per-eye EYE_OFFSET), so stereo depth can be
+		# checked in screenshots without one. No lens distortion.
+		var mvr := XRServer.find_interface("Native mobile")
+		if mvr != null:
+			mvr.k1 = 0.0
+			mvr.k2 = 0.0
+			mvr.eye_height = 1.6
+			mvr.iod = 6.4
+			if mvr.initialize():
+				XRServer.primary_interface = mvr
+				get_viewport().use_xr = true
+				print("Stereo debug view (MobileVR, multiview)")
+				return XR_RIG.new(self)
+		push_warning("--stereo: MobileVR interface not available")
 	if _args.has("xr-rig"):
 		return XR_RIG.new(self)     # debugging: VR rig without a headset (camera at the origin)
 	if not _args.has("desktop"):
@@ -298,7 +333,11 @@ func _process(delta: float) -> void:
 	if playing and prepared:
 		_advance_playback(delta)
 	# The sky turns with the Sun (snapshot changes, playback, the user moving it).
-	_sky_mat.set_shader_parameter("world_to_icrs", sun.sky_basis())
+	var to_icrs := sun.sky_basis()
+	_sky_mat.set_shader_parameter("world_to_icrs", to_icrs)
+	var cam := get_viewport().get_camera_3d()
+	if cam != null:
+		stars.place(to_icrs.transposed(), cam.global_position)
 	if _args.has("stats"):
 		_stats_clock += delta
 		if _stats_clock >= 1.0:
@@ -452,6 +491,7 @@ func _apply_environment() -> void:
 	environment.adjustment_enabled = explore and not is_equal_approx(pic.value("saturation"), 1.0)
 	environment.adjustment_saturation = pic.value("saturation")
 	_sky_mat.set_shader_parameter("brightness", pic.value("sky"))
+	stars.set_brightness(pic.value("sky"))
 	get_viewport().msaa_3d = Viewport.MSAA_4X if powerful else Viewport.MSAA_2X
 	view_changed.emit()
 
@@ -477,7 +517,15 @@ func set_sky_map(on: bool) -> void:
 
 
 func reset_sun() -> void:
-	sun.transform = SUN_HOME.scaled_local(Vector3.ONE * sun.metres_per_rsun)
+	if in_vr():
+		sun.transform = SUN_HOME_XR.scaled_local(Vector3.ONE * XR_METRES_PER_RSUN)
+	else:
+		sun.transform = SUN_HOME.scaled_local(Vector3.ONE * sun.metres_per_rsun)
+
+
+## True with the VR rig (headset, or one of the debugging modes).
+func in_vr() -> bool:
+	return rig != null and rig.name == "XRRig"
 
 
 ## Turn the Sun smoothly so that a Carrington direction faces the viewer
@@ -516,6 +564,17 @@ func update_hover(origin: Vector3, direction: Vector3) -> Dictionary:
 
 func _save_screenshot() -> void:
 	var img := get_viewport().get_texture().get_image()
+	if get_viewport().use_xr and XRServer.primary_interface != null and XRServer.primary_interface.get_view_count() == 2:
+		# Multiview: the viewport texture is an array, one layer per eye. Save
+		# left | right side by side (cross your eyes the other way round: this
+		# is the parallel-viewing layout).
+		var rid := RenderingServer.viewport_get_texture(get_viewport().get_viewport_rid())
+		var left := RenderingServer.texture_2d_layer_get(rid, 0)
+		var right := RenderingServer.texture_2d_layer_get(rid, 1)
+		if left != null and right != null:
+			img = Image.create_empty(left.get_width() * 2, left.get_height(), false, left.get_format())
+			img.blit_rect(left, Rect2i(Vector2i.ZERO, left.get_size()), Vector2i.ZERO)
+			img.blit_rect(right, Rect2i(Vector2i.ZERO, right.get_size()), Vector2i(left.get_width(), 0))
 	var path: String = _args["screenshot"]
 	img.save_png(path)
 	print("Saved screenshot to ", path)

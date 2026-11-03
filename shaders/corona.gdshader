@@ -8,6 +8,11 @@
 //     (|Br| small on the source surface), where streamers sit,
 //   * fine radial rays from angular noise (artistic).
 // The Sun's disc occludes the shell behind it through the depth test.
+//
+// Stereo: the ray starts at the eye being drawn (EYE_OFFSET), so each eye
+// finds its own closest approach. The glow then sits around the Sun in depth
+// instead of looking painted on the far wall of the shell. The rays are noise
+// on the 3-D direction of that closest point, so both eyes see the same rays.
 shader_type spatial;
 render_mode unshaded, blend_add, depth_draw_never, cull_front, fog_disabled;
 
@@ -18,20 +23,12 @@ uniform vec3 color_inner : source_color = vec3(1.0, 0.62, 0.28);
 uniform vec3 color_outer : source_color = vec3(1.0, 0.85, 0.65);
 uniform float intensity = 1.0;
 uniform float fade = 1.0;
-uniform float ray_strength = 0.35;
+uniform float ray_strength = 0.22;
+uniform float ray_drift = 0.0;            // slow change of the rays over time, 0 = static
 
 varying vec3 model_pos;
 
-float hash2(vec2 p) {
-	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
-}
-
-float noise2(vec2 x) {
-	vec2 i = floor(x);
-	vec2 f = fract(x);
-	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(hash2(i), hash2(i + vec2(1, 0)), f.x), mix(hash2(i + vec2(0, 1)), hash2(i + vec2(1, 1)), f.x), f.y);
-}
+#include "res://shaders/noise.gdshaderinc"
 
 vec2 lonlat_uv(vec3 p) {
 	p = normalize(p);
@@ -43,7 +40,8 @@ void vertex() {
 }
 
 void fragment() {
-	vec3 cam = (inverse(MODEL_MATRIX) * vec4(CAMERA_POSITION_WORLD, 1.0)).xyz;
+	vec3 eye_world = (INV_VIEW_MATRIX * vec4(EYE_OFFSET, 1.0)).xyz;
+	vec3 cam = (inverse(MODEL_MATRIX) * vec4(eye_world, 1.0)).xyz;
 	vec3 d = normalize(model_pos - cam);
 	float tc = -dot(cam, d);
 	vec3 c = cam + d * max(tc, 0.0);           // closest point of the ray to the centre
@@ -74,12 +72,15 @@ void fragment() {
 	float br = texture(br_ss_tex, lonlat_uv(dir)).r;
 	float belt = exp(-abs(br) / (0.18 * max(br_ss_max, 1e-6)));
 
-	// Radial rays: noise in the angle around the line of sight, stretched along b.
-	vec3 view_axis = normalize(-cam);
-	vec3 u = normalize(cross(view_axis, abs(view_axis.z) < 0.9 ? vec3(0, 0, 1) : vec3(1, 0, 0)));
-	vec3 v = cross(view_axis, u);
-	float ang = atan(dot(dir, v), dot(dir, u));
-	float rays = noise2(vec2(ang * 40.0, h * 1.2)) * 0.6 + noise2(vec2(ang * 110.0, h * 3.0)) * 0.4;
+	// Radial rays: noise on the direction alone is constant along each radius,
+	// i.e. streaks pointing away from the Sun; a little dependence on height
+	// lets them fray outwards. Fine streaks fade out where they would be
+	// thinner than a pixel.
+	float tt = TIME * ray_drift;
+	float fine = 1.0 - smoothstep(0.3, 0.6, 55.0 * length(fwidth(dir)));
+	float rays = 0.5 + 0.7 * gnoise(dir * 22.0 + vec3(0.0, 0.0, h * 0.5 + tt))
+			+ 0.25 * fine * gnoise(dir * 55.0 + vec3(h * 1.2, 0.0, tt * 1.7));
+	rays = clamp(rays, 0.0, 1.0);
 
 	float near_structure = 0.55 + 0.45 * closedness;
 	float far_structure = 0.3 + 0.7 * belt;

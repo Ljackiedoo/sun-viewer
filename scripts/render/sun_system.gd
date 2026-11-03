@@ -7,6 +7,7 @@ extends Node3D
 ##   └ Orientation      rotates the Sun so the sub-Earth point (L0, B0) faces +Z
 ##     └ Carrington     axis swap: Carrington (x, y, z) -> Godot (x, -z, y), i.e. solar north = up
 ##       ├ Surface          unit sphere, data texture (sun_surface.gdshader)
+##       ├ Atmosphere       ray-marched glow above the surface (sun_atmosphere.gdshader), Explore style
 ##       ├ Corona           glow shell (corona.gdshader), Explore style
 ##       ├ SourceSurface    sphere of radius rss (source_surface.gdshader)
 ##       ├ CurrentSheet     Br = 0 surface beyond rss (current_sheet.gdshader)
@@ -42,8 +43,8 @@ const CORONA_SHADER := preload("res://shaders/corona.gdshader")
 const SHEET_SHADER := preload("res://shaders/current_sheet.gdshader")
 const CHROMO_SHADER := preload("res://shaders/chromosphere.gdshader")
 const CHROMO_RADIUS := 1.025
-const CLOUD_SHADER := preload("res://shaders/sun_clouds.gdshader")
-const CLOUD_HEIGHT := 0.015                 ## R_sun above the surface
+const ATMOSPHERE_SHADER := preload("res://shaders/sun_atmosphere.gdshader")
+const ATMOSPHERE_TOP := 0.3                 ## R_sun: the glowing atmosphere reaches r = 1 + this
 ## Pseudo-layer key of the Explore-style composite (304 + 171 A, warm palette).
 const COMPOSITE := "sun"
 const SEED_RADIUS := 1.01
@@ -56,8 +57,8 @@ const Ephemeris := preload("res://scripts/render/ephemeris.gd")
 const Celestial := preload("res://scripts/render/celestial.gd")
 ## Carrington (x, y, z) -> Godot axes: solar north (Carrington z) up.
 const CARRINGTON_AXES := Basis(Vector3(1, 0, 0), Vector3(0, 0, -1), Vector3(0, 1, 0))
-const DEPTH_SCALE := 0.02                   ## R_sun: parallax depth of the darkest lanes at picture depth 1
-const CLOUD_SHADOW := 0.45                  ## shadow strength at the default cloud opacity
+const DEPTH_SCALE := 0.03                   ## R_sun: parallax depth of the darkest lanes at picture depth 1
+const ATMOSPHERE_INTENSITY := 0.26          ## at the default "clouds" picture setting (0.7)
 
 ## Physical size of 1 R_sun in the room, in metres.
 @export var metres_per_rsun := 0.3:
@@ -76,7 +77,7 @@ var graticule := false
 var source_opacity := 0.25
 var source_hcs_only := false
 var show_corona := true
-var show_clouds := true
+var show_clouds := true                   ## the glowing atmosphere (formerly a cloud layer)
 var show_depth := true                    ## parallax depth on the surface (Powerful only)
 var show_current_sheet := true
 var animate := true                       ## pulses along lines, surface shimmer, sheet flow
@@ -94,7 +95,7 @@ var carrington: Node3D
 var surface: MeshInstance3D
 var corona: MeshInstance3D
 var chromosphere: MeshInstance3D
-var clouds: MeshInstance3D
+var atmosphere: MeshInstance3D
 var source_surface: MeshInstance3D
 var current_sheet: MeshInstance3D
 var current_sheet_prev: MeshInstance3D
@@ -120,7 +121,7 @@ var _surface_mat: ShaderMaterial
 var _source_mat: ShaderMaterial
 var _corona_mat: ShaderMaterial
 var _chromo_mat: ShaderMaterial
-var _cloud_mat: ShaderMaterial
+var _atmo_mat: ShaderMaterial
 var _sheet_mat: ShaderMaterial
 var _sheet_prev_mat: ShaderMaterial
 var _mesh_cache := {}                     # snapshot id -> {key, ribbons, sheet}
@@ -160,10 +161,13 @@ func _ready() -> void:
 	_surface_mat.set_shader_parameter("age_colormap", Colormap.texture("viridis"))
 	surface = _mesh_instance("Surface", _sphere(1.0, 192, 96), _surface_mat)
 
-	_cloud_mat = ShaderMaterial.new()
-	_cloud_mat.shader = CLOUD_SHADER
-	_cloud_mat.render_priority = 0
-	clouds = _mesh_instance("Clouds", _sphere(1.0 + CLOUD_HEIGHT, 192, 96), _cloud_mat)
+	_atmo_mat = ShaderMaterial.new()
+	_atmo_mat.shader = ATMOSPHERE_SHADER
+	_atmo_mat.render_priority = 0
+	_atmo_mat.set_shader_parameter("top", ATMOSPHERE_TOP)
+	# The rays are computed exactly; the mesh only has to cover the shell, so it
+	# is made a little bigger than the true sphere (a polygon lies inside it).
+	atmosphere = _mesh_instance("Atmosphere", _sphere((1.0 + ATMOSPHERE_TOP) * 1.01, 96, 48), _atmo_mat)
 
 	_chromo_mat = ShaderMaterial.new()
 	_chromo_mat.render_priority = 1
@@ -395,15 +399,17 @@ func _apply_surface_layer(keep_transition := true, from: Snapshot = null) -> voi
 		_set_blend(1.0)
 	elif _playing_pair.is_empty():
 		_set_blend(_blend)
+	# The glowing atmosphere: the hot loops (171 A) in the combined view, else the layer itself.
+	var atmo_layer := "euv_171" if composite else layer
+	var ameta := snapshot.layer_meta(atmo_layer)
+	var ar: Array = ameta["display_range"]
+	_atmo_mat.set_shader_parameter("src_tex", snapshot.texture(atmo_layer))
+	_atmo_mat.set_shader_parameter("src_prev", prev.texture(atmo_layer) if prev != null and prev.has_layer(atmo_layer) else snapshot.texture(atmo_layer))
+	_atmo_mat.set_shader_parameter("src_range", Vector2(ar[0], ar[1]))
+	_atmo_mat.set_shader_parameter("scale_mode", 0 if ameta.get("scale") == "log" else 2)
+	_atmo_mat.set_shader_parameter("palette", _warm_palette() if composite else Colormap.texture(meta["colormap"]))
+	_atmo_mat.set_shader_parameter("palette_span", Vector2(0.55, 0.42) if composite else Vector2(0.45, 0.5))
 	# Overlays are read from disk only when switched on.
-	# Clouds: the hot loops (171 A) in the combined view, else the layer itself.
-	var cloud_layer := "euv_171" if composite else layer
-	var cmeta := snapshot.layer_meta(cloud_layer)
-	var cr: Array = cmeta["display_range"]
-	_cloud_mat.set_shader_parameter("cloud_tex", snapshot.texture(cloud_layer))
-	_cloud_mat.set_shader_parameter("cloud_prev", prev.texture(cloud_layer) if prev != null and prev.has_layer(cloud_layer) else snapshot.texture(cloud_layer))
-	_cloud_mat.set_shader_parameter("cloud_range", Vector2(cr[0], cr[1]))
-	_cloud_mat.set_shader_parameter("palette", _warm_palette() if composite else Colormap.texture(meta["colormap"]))
 	_euv_layer = meta.get("kind") == "euv"
 	_apply_depth()
 	var age_tex: Texture2D = snapshot.age_texture(layer) if show_age else null
@@ -473,7 +479,7 @@ func _apply_style() -> void:
 	var glow := picture.value("corona")
 	_chromo_mat.set_shader_parameter("intensity", 1.6 * glow)
 	_corona_mat.set_shader_parameter("intensity", glow)
-	chromosphere.visible = explore and glow > 0.0
+	_corona_mat.set_shader_parameter("ray_drift", 0.01 if animate else 0.0)
 	_apply_depth()
 	m.set_shader_parameter("hdr_gain", picture.value("highlights"))
 	m.set_shader_parameter("rim_strength", 1.4 if explore else 0.0)
@@ -495,22 +501,23 @@ func _apply_style() -> void:
 
 func _set_blend(e: float) -> void:
 	_surface_mat.set_shader_parameter("blend", e)
-	_cloud_mat.set_shader_parameter("blend", e)
+	_atmo_mat.set_shader_parameter("blend", e)
 
 
-## Depth (parallax), clouds and their shadows: Explore style, ultraviolet layers only.
+## Depth (parallax) and the glowing atmosphere: Explore style, ultraviolet layers only.
+## Without the atmosphere (other layers) a thin chromosphere shell softens the limb.
 func _apply_depth() -> void:
 	var on := style == Style.EXPLORE and _euv_layer
 	var powerful := quality == Quality.POWERFUL
-	var opacity := picture.value("clouds")
-	clouds.visible = on and show_clouds and opacity > 0.0
-	_cloud_mat.set_shader_parameter("opacity", opacity)
+	var strength := picture.value("clouds")
+	atmosphere.visible = on and show_clouds and strength > 0.0
+	_atmo_mat.set_shader_parameter("intensity", ATMOSPHERE_INTENSITY * strength / 0.7)
+	_atmo_mat.set_shader_parameter("max_steps", 40 if powerful else 16)
+	_atmo_mat.set_shader_parameter("drift", 0.015 if animate else 0.0)
+	chromosphere.visible = style == Style.EXPLORE and picture.value("corona") > 0.0 and not atmosphere.visible
 	var depth := picture.value("depth")
-	_surface_mat.set_shader_parameter("depth_steps", 20 if (on and powerful and show_depth and depth > 0.0) else 0)
+	_surface_mat.set_shader_parameter("depth_steps", 24 if (on and powerful and show_depth and depth > 0.0) else 0)
 	_surface_mat.set_shader_parameter("depth_scale", DEPTH_SCALE * depth)
-	_surface_mat.set_shader_parameter("cloud_shadow", CLOUD_SHADOW * opacity / 0.7 if clouds.visible else 0.0)
-	_surface_mat.set_shader_parameter("cloud_height", CLOUD_HEIGHT)
-	_cloud_mat.set_shader_parameter("drift", 0.02 if animate else 0.0)
 
 
 func set_clouds(on: bool) -> void:

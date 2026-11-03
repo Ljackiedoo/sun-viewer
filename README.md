@@ -78,6 +78,14 @@ folder (`user://snapshots`); delete it afterwards if you don't want it there.
 `test_celestial.gd` checks that Earth from the ephemeris lies along the Earth
 arrow of every snapshot, i.e. that sky, planets and solar data agree.
 
+**Stereo without a headset:** `--stereo` renders both eyes side by side
+through Godot's MobileVR interface (the same multiview path a headset uses),
+so VR depth can be checked in a screenshot:
+
+```bash
+godot --path . -- --stereo --snapshot=20170906T0000 --no-panel --screenshot=stereo.png
+```
+
 ## Credits
 
 - Solar images: NASA/SDO and the AIA science team; Solar Orbiter EUI: ESA &
@@ -86,6 +94,9 @@ arrow of every snapshot, i.e. that sky, planets and solar data agree.
   *Deep Star Maps 2020* (https://svs.gsfc.nasa.gov/4851); Gaia DR2:
   ESA/Gaia/DPAC. Converted with `python/make_sky_texture.py` from
   `starmap_2020_8k.exr`.
+- Stars: the HYG database v4.1 (https://github.com/astronexus/HYG-Database),
+  CC BY-SA 4.0; `assets/sky/stars.npy` is derived from it (same licence),
+  converted with `python/make_star_catalog.py`.
 - Planet positions: JPL, *Approximate Positions of the Planets*
   (https://ssd.jpl.nasa.gov/planets/approx_pos.html); rotation poles: IAU WGCCRE
   (Archinal et al. 2011).

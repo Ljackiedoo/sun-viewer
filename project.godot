@@ -34,6 +34,7 @@ version_control/autoload_on_startup=true
 [rendering]
 
 anti_aliasing/quality/msaa_3d=2
+anti_aliasing/quality/use_debanding=true
 
 [sun_viewer]
 
@@ -44,4 +45,5 @@ pipeline/build_script="res://python/build_snapshot.py"
 
 openxr/enabled=true
 openxr/startup_alert=false
+openxr/submit_depth_buffer=true
 shaders/enabled=true

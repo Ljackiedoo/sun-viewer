@@ -334,7 +334,7 @@ func _build_picture(box: VBoxContainer) -> void:
 		+ "instead of flat white.", SMALL, MUTED, true))
 	_picture_slider(_picture_explore, "glow", "Glow")
 	_picture_slider(_picture_explore, "saturation", "Colour strength")
-	_picture_slider(_picture_explore, "clouds", "Clouds")
+	_picture_slider(_picture_explore, "clouds", "Glowing atmosphere")
 	_picture_slider(_picture_explore, "corona", "Glow around the Sun")
 	_picture_powerful = VBoxContainer.new()
 	_picture_explore.add_child(_picture_powerful)

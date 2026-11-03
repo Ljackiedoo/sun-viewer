@@ -1,7 +1,9 @@
 // Glowing field lines: each line is a strip of quads whose two vertex rows
 // sit on the line itself; the vertex shader pushes them sideways, perpendicular
 // to the line and to the view direction, so the ribbon always faces the camera
-// (per eye in VR: MODELVIEW_MATRIX is per view). Blending is additive, so
+// (per eye in VR: the view direction is taken from the eye being drawn,
+// EYE_OFFSET; in multiview MODELVIEW_MATRIX is the centre of the head for
+// both eyes). Blending is additive, so
 // overlapping lines add up to bright bundles and need no sorting.
 //
 // Mesh attributes (scripts/render/ribbon_mesh.gd):
@@ -34,7 +36,7 @@ void vertex() {
 	vec3 t = mat3(MODELVIEW_MATRIX) * NORMAL;
 	float tl = length(t);
 	t = tl > 1e-6 ? t / tl : vec3(0.0, 1.0, 0.0);    // duplicate points: avoid NaN
-	vec3 side = cross(t, normalize(p));
+	vec3 side = cross(t, normalize(p - EYE_OFFSET));
 	float sl = length(side);
 	side = sl > 1e-4 ? side / sl : vec3(1.0, 0.0, 0.0);
 	float metres_per_rsun = length(MODELVIEW_MATRIX[0].xyz);
