@@ -38,7 +38,7 @@ arrays plus `manifest.json`.
 | left Y / menu: show the panel in front of you | Tab: hide panel, R: reset view |
 
 **New data:** *Get new data* in the panel runs the pipeline and adds the
-snapshots to the library (`%APPDATA%/Godot/app_userdata/SunViewerClaude/snapshots`).
+snapshots to the library (`%APPDATA%/Godot/app_userdata/SunViewer/snapshots`).
 Or from a terminal:
 
 ```bash
