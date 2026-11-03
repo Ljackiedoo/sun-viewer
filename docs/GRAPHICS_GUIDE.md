@@ -1609,17 +1609,16 @@ off-centre).
 - **Frame budget.** 72–90 frames per second, i.e. 11–14 ms for both eyes,
   every frame, or the user feels sick. A Quest 2 over Link wants two images
   of about 1 800 × 1 900 pixels: 7 million pixels per frame, so on a weak GPU
-  the cost is almost all *per pixel*. Hence the *Performance* quality: 3-D at
-  75 % resolution per axis (`scaling_3d_scale`, 56 % of the pixels,
-  "Resolution in VR" in Picture scales it further), foveated shading
-  (`Viewport.VRS_XR`: the edges of the view shaded at a lower rate, on GPUs
-  that support variable rate shading), no MSAA (multisample anti-aliasing),
-  fewer field lines, no relief or parallax, 12 atmosphere samples, one
-  octave of corona rays, less glow, a coarser sphere. Shaders that cover the
-  whole view get early exits: you stand inside the corona's shell, so rays
-  that pass too far from the Sun to pick up light `discard` before any
-  texture read. (FSR upscaling would be sharper than bilinear, but breaks
-  multiview rendering in Godot 4.7.) The project
+  the cost is almost all *per pixel*. Hence the *Performance* quality: fewer
+  field lines, no relief or parallax, 12 atmosphere samples, one octave of
+  corona rays, less glow, a coarser sphere, 2× instead of 4× MSAA
+  (multisample anti-aliasing). Shaders that cover the whole view get early
+  exits: you stand inside the corona's shell, so rays that pass too far from
+  the Sun to pick up light `discard` before any texture read. The number of
+  pixels itself is set by the OpenXR runtime (Meta Quest Link app, SteamVR):
+  lowering Godot's own `scaling_3d_scale` or turning on foveated shading
+  (`VRS_XR`) left the headset black over Quest Link in Godot 4.7, and FSR
+  upscaling breaks multiview rendering. The project
   also submits the depth buffer to the OpenXR runtime
   (`xr/openxr/submit_depth_buffer`), so its reprojection keeps the world
   steady when a frame is late, and turns on debanding: dark, smooth

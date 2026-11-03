@@ -497,21 +497,11 @@ func _apply_environment() -> void:
 	environment.adjustment_saturation = pic.value("saturation")
 	_sky_mat.set_shader_parameter("brightness", pic.value("sky"))
 	stars.set_brightness(pic.value("sky"))
-	var vp := get_viewport()
-	if in_vr():
-		# Pixels are what a weak GPU runs out of: a headset wants two images of
-		# ~1800 x 1900 at 72-90 Hz. Performance renders 3D at 75 % of that per
-		# axis (56 % of the pixels) and stretches it to the headset's size,
-		# (bilinear: FSR breaks multiview rendering in Godot 4.7), shades the edges of
-		# the view at a lower rate (foveated, where the GPU supports variable
-		# rate shading) and leaves out MSAA: the soft glows hide the edges.
-		# "Resolution in VR" (Picture) scales this further either way.
-		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
-		vp.scaling_3d_scale = clampf((1.0 if powerful else 0.75) * pic.value("vr_resolution"), 0.4, 1.5)
-		vp.vrs_mode = Viewport.VRS_DISABLED if powerful else Viewport.VRS_XR
-		vp.msaa_3d = Viewport.MSAA_4X if powerful else Viewport.MSAA_DISABLED
-	else:
-		vp.msaa_3d = Viewport.MSAA_4X if powerful else Viewport.MSAA_2X
+	# In VR the render resolution is the one the OpenXR runtime asks for (set
+	# it in the Meta Quest Link app / SteamVR). Scaling it here (scaling_3d_scale)
+	# or foveated shading (VRS_XR) left a headset black over Quest Link in
+	# Godot 4.7, so neither is used.
+	get_viewport().msaa_3d = Viewport.MSAA_4X if powerful else Viewport.MSAA_2X
 	view_changed.emit()
 
 

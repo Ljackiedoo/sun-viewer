@@ -322,10 +322,6 @@ func _build_picture(box: VBoxContainer) -> void:
 	_picture_slider(box, "brightness", "Brightness")
 	_picture_slider(box, "lines", "Field lines")
 	_picture_slider(box, "sky", "Stars and sky")
-	if app.in_vr():
-		_picture_slider(box, "vr_resolution", "Resolution in VR")
-		box.add_child(UiKit.label("Lower for a smoother frame rate on a light graphics card, "
-			+ "higher for a sharper picture on a strong one.", SMALL, MUTED, true))
 	_picture_science_note = UiKit.label("Science style keeps its colour tables exact; switch to Explore "
 		+ "for contrast, highlights, glow and more.", SMALL, MUTED, true)
 	box.add_child(_picture_science_note)

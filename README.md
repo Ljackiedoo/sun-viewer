@@ -46,8 +46,7 @@ starts on *Performance* there by itself. What helps most, roughly in order:
    editor itself keeps Forward+.
 2. In the Meta Quest Link app (*Devices → Quest 2 → Graphics preferences*):
    72 Hz and a lower render resolution; the viewer renders at what Link asks for.
-3. Lower *Picture → Resolution in VR*.
-4. Plug the laptop in and set Windows to *Best performance*; close other apps
+3. Plug the laptop in and set Windows to *Best performance*; close other apps
    and turn off casting the headset view to the laptop.
 
 **New data:** *Get new data* in the panel runs the pipeline and adds the
