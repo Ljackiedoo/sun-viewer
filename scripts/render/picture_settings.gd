@@ -20,6 +20,7 @@ const RANGES := {
 	"clouds": [0.7, 0.0, 1.0],           # cloud layer opacity
 	"lines": [1.0, 0.0, 2.0],            # field-line brightness, factor (both styles)
 	"corona": [1.0, 0.0, 2.0],           # corona and chromosphere glow around the Sun, factor
+	"sky": [1.0, 0.0, 3.0],              # stars and Milky Way, factor (both styles)
 }
 
 var values := {}

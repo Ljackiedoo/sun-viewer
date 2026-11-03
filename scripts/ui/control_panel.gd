@@ -74,6 +74,7 @@ var _picture_sliders := {}    # PictureSettings key -> HSlider
 var _picture_explore: VBoxContainer
 var _picture_powerful: VBoxContainer
 var _picture_science_note: Label
+var _sky_buttons: Array[Button]
 
 
 func setup(app_: SunViewerApp) -> void:
@@ -260,6 +261,8 @@ func _build_time(box: VBoxContainer) -> void:
 func _build_tools(box: VBoxContainer) -> void:
 	var sun := app.sun
 	_toggle(box, "earth", sun.earth_marker.visible, sun.set_earth_marker)
+	_toggle(box, "planets", sun.celestial.planets.visible, sun.set_planets)
+	_toggle(box, "sky_names", sun.celestial.sky_names.visible, sun.set_sky_names)
 	_toggle(box, "grid", sun.graticule, sun.set_graticule)
 	_toggle(box, "age", sun.show_age, func(on): sun.show_age = on)
 	var show_filled := func(on: bool) -> void:
@@ -288,6 +291,9 @@ func _build_settings(box: VBoxContainer) -> void:
 	_quality_buttons = UiKit.segmented(box, ["Powerful", "Performance"], set_q)
 	box.add_child(UiKit.label("Performance: fewer field lines, no relief or bloom; for standalone "
 		+ "headsets and laptops.", SMALL, MUTED, true))
+	box.add_child(UiKit.label("Night sky", FONT, TEXT))
+	_sky_buttons = UiKit.segmented(box, ["Star map", "Simple"], func(i: int) -> void: app.set_sky_map(i == 0))
+	box.add_child(UiKit.label(LayerInfo.SKY_CHOICE, SMALL, MUTED, true))
 	_science_box = VBoxContainer.new()
 	box.add_child(_science_box)
 	_science_box.add_child(UiKit.label("Colour field lines by (Science style)", FONT, TEXT))
@@ -315,6 +321,7 @@ func _build_picture(box: VBoxContainer) -> void:
 		SMALL, MUTED, true))
 	_picture_slider(box, "brightness", "Brightness")
 	_picture_slider(box, "lines", "Field lines")
+	_picture_slider(box, "sky", "Stars and sky")
 	_picture_science_note = UiKit.label("Science style keeps its colour tables exact; switch to Explore "
 		+ "for contrast, highlights, glow and more.", SMALL, MUTED, true)
 	box.add_child(_picture_science_note)
@@ -565,6 +572,8 @@ func _sync_view() -> void:
 	_mode_buttons[1].set_pressed_no_signal(not explore)
 	_quality_buttons[0].set_pressed_no_signal(app.sun.quality == SunSystem.Quality.POWERFUL)
 	_quality_buttons[1].set_pressed_no_signal(app.sun.quality == SunSystem.Quality.PERFORMANCE)
+	_sky_buttons[0].set_pressed_no_signal(app.sky_map)
+	_sky_buttons[1].set_pressed_no_signal(not app.sky_map)
 	_corona_toggle.visible = explore
 	_clouds_toggle.visible = explore
 	_science_box.visible = not explore

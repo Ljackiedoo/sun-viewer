@@ -23,6 +23,8 @@ extends Node3D
 ##   --picture=glow:0,contrast:1   picture settings for this run (not saved; keys in picture_settings.gd)
 ##   --synthetic             show regions filled by texture synthesis
 ##   --regions               label interesting regions (active regions, coronal holes, events)
+##   --sky=map|simple        night sky: real star map (default on Powerful) or procedural
+##   --no-planets --no-sky-names   hide the planets / the names of galaxies in the sky
 ##   --play                  start time playback
 ##   --frames=<n>            frames to wait before --screenshot (default 40)
 ##   --stats                 print frame rate and playback state every second
@@ -39,15 +41,19 @@ const DESKTOP_RIG := preload("res://scripts/rigs/desktop_rig.gd")
 
 ## Where the Sun sits in the room at start / on reset.
 const SUN_HOME := Transform3D(Basis.IDENTITY, Vector3(0, 1.35, -1.6))
+## The real night sky (NASA SVS Deep Star Maps 2020; python/make_sky_texture.py).
+const SKY_MAP := "res://assets/sky/starmap_8k.jpg"
 
 @onready var sun: SunSystem = $SunSystem
 @onready var library: SnapshotLibrary = $SnapshotLibrary
 @onready var runner: PipelineRunner = $PipelineRunner
 @onready var environment: Environment = $WorldEnvironment.environment
 @onready var floor_grid: MeshInstance3D = $Floor
+@onready var _sky_mat: ShaderMaterial = environment.sky.sky_material
 
 var current_index := -1
 var playing := false
+var sky_map := false                    ## the real star map is shown (else the procedural sky)
 var rig: Node3D
 
 ## Continuous playback: solar time runs at `play_rate` days per second and
@@ -291,6 +297,8 @@ func set_playing(on: bool) -> void:
 func _process(delta: float) -> void:
 	if playing and prepared:
 		_advance_playback(delta)
+	# The sky turns with the Sun (snapshot changes, playback, the user moving it).
+	_sky_mat.set_shader_parameter("world_to_icrs", sun.sky_basis())
 	if _args.has("stats"):
 		_stats_clock += delta
 		if _stats_clock >= 1.0:
@@ -362,6 +370,12 @@ func _apply_view_args() -> void:
 		sun.set_style(SunSystem.Style.SCIENCE)
 	if _args.get("quality", "") == "performance":
 		sun.set_quality(SunSystem.Quality.PERFORMANCE)
+	var powerful := sun.quality == SunSystem.Quality.POWERFUL
+	set_sky_map(_args.get("sky", "map" if powerful else "simple") == "map")
+	if _args.has("no-planets"):
+		sun.set_planets(false)
+	if _args.has("no-sky-names"):
+		sun.set_sky_names(false)
 	if _args.has("no-animate"):
 		sun.set_animate(false)
 	if _args.has("no-corona"):
@@ -437,6 +451,7 @@ func _apply_environment() -> void:
 	# Colour strength only in Explore: Science shows its colour tables unchanged.
 	environment.adjustment_enabled = explore and not is_equal_approx(pic.value("saturation"), 1.0)
 	environment.adjustment_saturation = pic.value("saturation")
+	_sky_mat.set_shader_parameter("brightness", pic.value("sky"))
 	get_viewport().msaa_3d = Viewport.MSAA_4X if powerful else Viewport.MSAA_2X
 	view_changed.emit()
 
@@ -445,8 +460,20 @@ func set_style(s: SunSystem.Style) -> void:
 	sun.set_style(s)
 
 
+## Performance also switches to the procedural sky (the star map is a 22 MB
+## texture); the Settings panel can change that afterwards.
 func set_quality(q: SunSystem.Quality) -> void:
 	sun.set_quality(q)
+	set_sky_map(q == SunSystem.Quality.POWERFUL)
+
+
+## The real star map or the procedural sky. The map is loaded only when shown
+## and released when not.
+func set_sky_map(on: bool) -> void:
+	sky_map = on and ResourceLoader.exists(SKY_MAP)
+	_sky_mat.set_shader_parameter("star_map", load(SKY_MAP) if sky_map else null)
+	_sky_mat.set_shader_parameter("mode", 0 if sky_map else 1)
+	view_changed.emit()
 
 
 func reset_sun() -> void:

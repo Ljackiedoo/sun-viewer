@@ -80,7 +80,8 @@ scripts/
   physics/                 field_line_set.gd (the Python lines), field_grid.gd (interactive tracer)
   render/                  sun_system.gd (the Sun and everything attached), ribbon_mesh.gd,
                            field_line_mesh.gd, current_sheet_mesh.gd, regions.gd,
-                           picture_settings.gd, colormap.gd
+                           picture_settings.gd, colormap.gd, ephemeris.gd (planets, the
+                           Sun's rotation), celestial.gd (planets, orbits, sky names)
   rigs/                    desktop_rig.gd (mouse + 2-D panel), xr_rig.gd (VR controllers + panel on a quad)
   ui/                      control_panel.gd, library_section.gd, ui_kit.gd, layer_info.gd, world_panel.gd
 shaders/                   one shader per visible layer, plus noise.gdshaderinc (shared noise)
@@ -347,7 +348,7 @@ code, so it is readable in one place:
 
 ```
 Main (scripts/main.gd: SunViewerApp)
-├── WorldEnvironment      background stars (starfield.gdshader), tone mapping, glow
+├── WorldEnvironment      the night sky (sky.gdshader), tone mapping, glow
 ├── Floor                 a grid on the floor in VR (comfort), hidden on the desktop
 ├── SunSystem             the Sun and everything attached to it (sun_system.gd)
 ├── SnapshotLibrary       finds and loads snapshots (snapshot_library.gd)
@@ -410,6 +411,8 @@ SunSystem              scale: metres per solar radius (0.3 m); the rigs move/tur
         ├── SeedLines        lines traced where the user clicked
         ├── Regions          region labels (regions.gd)
         └── RotationAxis     shown with the grid
+├── EarthMarker        the arrow towards Earth
+└── Celestial          ICRS axes: planets, orbits, names in the sky (celestial.gd)
 ```
 
 **The key idea: only two nodes know how the Sun sits in the room.**
@@ -417,6 +420,16 @@ SunSystem              scale: metres per solar radius (0.3 m); the rigs move/tur
 manifest); `Carrington` swaps axes. Everything below is in Carrington
 coordinates, exactly as stored in the snapshot files, so no data is ever
 converted. To show another date, only `Orientation` changes.
+
+`Celestial` is the same idea for the sky: its axes are the celestial ones
+(ICRS: x towards right ascension 0h, z towards the celestial north pole). Its
+rotation is `Orientation × Carrington × (ICRS → Carrington at that time)`, the
+last part from the IAU definition of the Sun's rotation
+(`Ephemeris.icrs_to_carrington`). Planets sit inside it at their ICRS
+positions, and `main.gd` hands the same rotation to the sky shader every
+frame (`sky_basis()`), so stars, planets and Sun stay consistent, also when
+you grab and turn the Sun. `tests/test_celestial.gd` checks the chain: Earth
+from the ephemeris must lie along the Earth arrow (it does, within 0.02°).
 
 What `SunSystem` does, grouped:
 
@@ -438,6 +451,9 @@ What `SunSystem` does, grouped:
   reads the data under that point (for the read-out), `add_seed` traces a new
   field line from there.
 - **Regions.** `_update_regions` asks `regions.gd` to find and draw the labels.
+- **Sky and planets.** `show_snapshot` / `show_blend` / `_process` also turn
+  `Celestial` (`celestial_orientation_for`) and move the planets in time
+  (`celestial.set_time`), interpolated like the Sun's own rotation.
 
 ### 4.4 The shaders: `shaders/`
 
@@ -454,7 +470,9 @@ point.
 | `field_ribbon` | field lines | ribbons turned towards the camera in the vertex shader; bright core + soft halo; additive blending; pulses along B |
 | `current_sheet` | the heliospheric current sheet | thin glowing layer, brighter seen edge-on |
 | `source_surface` | the source surface | Br at r = 2.5, red/blue |
-| `starfield`, `floor_grid` | background, VR floor | — |
+| `sky` | the night sky | each background pixel's direction turned into right ascension and declination: a real star map (equirectangular texture) or procedural stars, Milky Way and galaxies |
+| `planet`, `planet_ring`, `orbit` | planets, Saturn's rings, orbits | lit from the Sun by hand (Lambert); rings cut out of a square; orbit lines fade near the eyes |
+| `floor_grid` | VR floor | — |
 | `noise.gdshaderinc` | shared noise functions | gradient noise used by surface, clouds, chromosphere |
 
 **Drawing order** matters for transparent layers. It is fixed with
@@ -495,6 +513,26 @@ match the colour tables exactly.
   highlights, glow, …) with their defaults and ranges, and saves them in
   `user://picture.cfg`.
 - **`colormap.gd`** loads the colour tables exported from matplotlib/sunpy.
+
+### 4.7 Planets and the sky
+
+- **`ephemeris.gd`** computes where the planets are from JPL's approximate
+  Keplerian elements (six numbers per planet and how they change per
+  century; solve Kepler's equation, rotate from the orbit's plane to the
+  ecliptic to the celestial equator). Compared with astropy's full ephemeris
+  it is within a few arcminutes for 2010–2024. It also gives the rotation from
+  celestial to Carrington coordinates for any moment.
+- **`celestial.gd`** places the planets: the direction is real, the distance is
+  squeezed (`room_distance`: each doubling of the true distance adds 2.6 solar
+  radii, so Mercury is at 5 and Neptune at 21.5 instead of 83 and 6 500) and
+  the size exaggerated (`room_radius`). Labels give the true distance in light
+  travel time. It also places the names of a few galaxies far away (600 R☉),
+  so they look fixed on the sky.
+- **The star map** (`assets/sky/starmap_8k.jpg`, 8192 × 4096) comes from NASA
+  SVS's *Deep Star Maps 2020*: `python/make_sky_texture.py` reads the HDR
+  `.exr`, scales it so the brightest stars reach white and saves it as an sRGB
+  JPEG; Godot stores it compressed on the GPU (22 MB with mipmaps). On
+  Performance the procedural sky is used instead (no texture).
 
 ### 4.7 The interface: `scripts/ui/` and `scripts/rigs/`
 

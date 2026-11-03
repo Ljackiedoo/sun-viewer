@@ -160,6 +160,14 @@ const FEATURES := {
 	"animate": ["Motion",
 		"Light pulses run along the field lines from + to − and the surface flickers. This is decoration, not measured motion."],
 	"earth": ["Direction to Earth", "We see the Sun from this side. Earth is 215 solar radii away."],
+	"planets": ["Planets",
+		"The eight planets in the directions where they really were on this date, with their orbits. "
+		+ "Distances and sizes are not to scale: true to scale, Earth would be a grain a few "
+		+ "millimetres wide 64 m away, and Neptune 2 km away. Each label gives the true distance "
+		+ "in light travel time."],
+	"sky_names": ["Names in the sky",
+		"Labels for the centre of our galaxy, the Milky Way, and for the nearest large galaxies. "
+		+ "The stars and the Milky Way behind the Sun are where they really are on the sky."],
 	"grid": ["Grid", "Lines every 30° of longitude and latitude, and the Sun's rotation axis."],
 	"age": ["Age of the images",
 		"Colours each area by how many days lie between its image and the date shown. We only see one side of the Sun at a time, so the far side comes from older or newer images."],
@@ -172,6 +180,11 @@ const FEATURES := {
 	"source_surface": ["Source surface",
 		"A sphere at 2.5 solar radii. Beyond it, the model assumes the field points straight out."],
 }
+
+## Settings: the two night skies.
+const SKY_CHOICE := ("Star map: a real map of the sky from ESA's Gaia and other surveys "
+	+ "(NASA/Goddard Space Flight Center Scientific Visualization Studio). Simple: drawn by "
+	+ "the graphics card from a few rules, needs no texture memory.")
 
 ## Notable events in the shipped period, shown when the timeline is nearby.
 ## "where": flare position as reported by NOAA, in degrees west of the central

@@ -11,7 +11,10 @@ real observations:
   as glowing field lines, a corona and the heliospheric current sheet; trace
   your own lines by pointing at the surface,
 - **time**: series of snapshots that play smoothly, with notable events
-  marked on the Sun.
+  marked on the Sun,
+- the **sky around it**: the eight planets where they were on that date (JPL
+  orbital elements; distances and sizes squeezed to fit the room) in front of
+  a real star map, or a procedural sky on lighter hardware.
 
 All physics runs in Python ahead of time (`python/`); Godot loads the results
 and draws them (`scripts/`, `shaders/`). A snapshot is a folder of `.npy`
@@ -67,7 +70,22 @@ godot --path . -- --desktop --snapshot=20170906T0000 --layer=euv_193 --grid --no
 python/.venv/Scripts/python python/validate_snapshot.py data/snapshots/20170906T0000 --png check.png
 godot --headless --path . -s tests/test_tracer.gd
 godot --headless --path . -s tests/test_pipeline_runner.gd
+godot --headless --path . -s tests/test_celestial.gd
 ```
 
 `test_pipeline_runner.gd` builds a real snapshot into the app's snapshot
 folder (`user://snapshots`); delete it afterwards if you don't want it there.
+`test_celestial.gd` checks that Earth from the ephemeris lies along the Earth
+arrow of every snapshot, i.e. that sky, planets and solar data agree.
+
+## Credits
+
+- Solar images: NASA/SDO and the AIA science team; Solar Orbiter EUI: ESA &
+  NASA, EUI consortium. Magnetograms: NSO/GONG, NASA/SDO HMI.
+- Star map: NASA/Goddard Space Flight Center Scientific Visualization Studio,
+  *Deep Star Maps 2020* (https://svs.gsfc.nasa.gov/4851); Gaia DR2:
+  ESA/Gaia/DPAC. Converted with `python/make_sky_texture.py` from
+  `starmap_2020_8k.exr`.
+- Planet positions: JPL, *Approximate Positions of the Planets*
+  (https://ssd.jpl.nasa.gov/planets/approx_pos.html); rotation poles: IAU WGCCRE
+  (Archinal et al. 2011).

@@ -29,7 +29,7 @@ Contents
 
 - [Part A. Foundations, as this project uses them](#part-a-foundations-as-this-project-uses-them)
 - [Part B. The surface: `sun_surface.gdshader`](#part-b-the-surface-sun_surfacegdshader)
-- [Part C. The layers around the Sun](#part-c-the-layers-around-the-sun)
+- [Part C. Around the Sun: its layers, the sky and the planets](#part-c-around-the-sun-its-layers-the-sky-and-the-planets)
 - [Part D. Field lines: from data to glowing ribbons](#part-d-field-lines-from-data-to-glowing-ribbons)
 - [Part E. The frame around everything](#part-e-the-frame-around-everything)
 - [Part F. Reading list](#part-f-reading-list)
@@ -696,7 +696,7 @@ fonts stay sharp at every size, and how contour lines are drawn on terrain.
 
 ---
 
-## Part C. The layers around the Sun
+## Part C. Around the Sun: its layers, the sky and the planets
 
 ### C1. Clouds: real geometry for real parallax (`sun_clouds.gdshader`)
 
@@ -843,28 +843,288 @@ three lines, sharp at every zoom.
 *Elsewhere:* contour lines on topographic maps, isobars on weather maps,
 iso-lines in scientific visualisation.
 
-### C6. Stars: hashing a grid (`starfield.gdshader`)
+### C6. The night sky as a texture: from a direction to a pixel (`sky.gdshader`, star map)
+
+A `sky` shader runs once for every background pixel that no object covers.
+It gets one input, `EYEDIR`: the direction of that pixel's view ray in world
+space. A sky has no position: whatever you paint for a direction is
+infinitely far away, so it never moves when you walk around (no parallax),
+like real stars.
 
 ```glsl
-shader_type sky;                                      // runs for the background, per view direction
-vec3 p = EYEDIR * cells;                              // direction, scaled into a 3-D grid
-vec3 cell = floor(p);
-float h = hash(cell);                                 // one random number per cell
-if (h < probability) {                                // 12 % of cells have a star …
-	vec3 star = cell + vec3(hash(cell + 1.7), …);     // … at a random place inside the cell
-	float d = length(p - star);
-	float intensity = brightness * smoothstep(size, 0.0, d) * …;
+vec3 d = normalize(world_to_icrs * EYEDIR);     // world direction -> celestial coordinates
+float ra = atan(d.y, d.x);                      // right ascension, -PI..PI
+float dec = asin(clamp(d.z, -1.0, 1.0));        // declination, -PI/2..PI/2
+vec2 uv = vec2(0.5 - ra / TAU, 0.5 - dec / PI); // -> position in the star map
 ```
 
-Divide space into cells, give each cell a random number, put at most one star
-in some of them at a random position: **jittered grid sampling**. No texture,
-no seams, infinite resolution, and the stars stay fixed in direction (a sky
-shader only depends on the view direction `EYEDIR`, so they are infinitely far
-away).
+- **A frame change by one matrix.** `world_to_icrs` is a rotation the CPU
+  computes every frame (`SunSystem.sky_basis()`, set in `main.gd → _process`)
+  and hands in as a `mat3` uniform. It is the inverse of the Celestial node's
+  rotation, and for a rotation the inverse is just the transpose. So when you
+  grab the Sun and turn it, the whole sky turns with it, and planets, Sun and
+  stars always agree.
+- **Equirectangular mapping.** The star map is stored like a world map:
+  horizontal = right ascension, vertical = declination. Turning a direction
+  into these two angles is the same `atan`/`asin` as the Sun's own surface
+  lookup (B1). The map is 8192 × 4096: about 23 texels per degree, close to
+  what current headsets can show (roughly 15–25 pixels per degree), so
+  stars stay sharp without wasting memory. Near the poles one row of texels
+  is squeezed into a tiny circle (the same stretching makes Greenland look
+  huge on world maps), so the map has more detail than needed there.
+- **The seam.** Textures come with **mipmaps**: copies shrunk to 1/2, 1/4,
+  1/8, … of the size, so that a texture seen from far away is read from a
+  small, pre-averaged copy instead of skipping over texels (which would
+  shimmer). The GPU picks the mip level from how fast the texture coordinate changes between
+  neighbouring pixels. It shades pixels in 2 × 2 blocks and gets that rate
+  for free as the difference between them: `dFdx(uv)`, `dFdy(uv)`. Where
+  right ascension wraps around, `uv.x` jumps from 1 to 0 between two
+  neighbouring pixels. The GPU thinks the whole texture passes within one
+  pixel, picks the smallest mip (one average grey) and draws a thin line
+  down the sky. The fix: take the jump modulo one whole turn and pass the
+  corrected derivatives yourself.
 
-*Elsewhere:* the same "hash per cell" idea makes Worley/cellular noise
-(stones, cells, cracks), procedural star fields, sparkles on snow or glitter,
-and scattering objects (trees, rocks) in procedural worlds.
+```glsl
+vec2 dx = dFdx(uv);
+vec2 dy = dFdy(uv);
+dx.x -= round(dx.x);                            // a jump of ~1 is really ~0
+dy.x -= round(dy.x);
+return textureGrad(star_map, uv, dx, dy).rgb * map_gain;
+```
+
+- **Colour space.** `source_color` on the sampler tells Godot the image is
+  stored in sRGB. The GPU converts every sample back to linear light before
+  the shader sees it, and filtering happens in linear light too.
+  `python/make_sky_texture.py` writes sRGB for the same reason screens
+  use it: 8 bits per channel spread over brightness the way eyes see it,
+  so the faint Milky Way gets most of the 256 levels instead of a handful.
+- **Texture compression.** On import, Godot stores the map in a GPU
+  format (BC1, 4 bits per pixel): 17 MB, 22 MB with mipmaps. Uncompressed
+  it would be 130–180 MB. The GPU decodes BC1 blocks of 4 × 4 texels in
+  hardware as it samples. Standalone headsets use other formats (ETC2/ASTC)
+  for the same job. On Performance the procedural sky (C7) is used
+  instead, so this memory is not needed there.
+- **`filter_linear_mipmap_anisotropic`.** Where the map is stretched (near
+  the poles, or seen at a slant), a pixel covers a long, thin patch of
+  texels. Anisotropic filtering takes several samples along that patch
+  instead of blurring it into a round one.
+- **`AT_CUBEMAP_PASS`.** Godot can also render the sky into a cubemap (six
+  square images around you) to light and reflect objects with it. This
+  viewer takes neither ambient light nor reflections from the sky
+  (`reflected_light_source = disabled` in `main.tscn`), so that pass is kept
+  to one constant colour.
+
+*Elsewhere:* every game skybox is a cubemap or an equirectangular "HDRI"
+sampled by direction exactly like this, and the same images light the scene
+in image-based lighting. Wrapped coordinates and their derivatives cause the
+same seam on spheres, cylinders and wrapping UV islands; `textureGrad` with
+fixed derivatives is the standard fix. Planetarium software (Stellarium,
+Space Engine) draws its sky from similar star-catalogue maps.
+
+> **Try it.** Replace the `textureGrad` line by `texture(star_map, uv).rgb * map_gain`
+> and run `--snapshot=20170906T0000 --no-panel --camera=-163.4,0,40`. You are
+> now looking at right ascension 0h behind the Sun. Look for a thin grey line
+> running up and down through the stars.
+
+### C7. A sky from rules: jittered stars, fractal and ridged noise (`sky.gdshader`, procedural)
+
+The Simple sky draws everything from a few rules, with no texture. It shows
+how much a handful of noise functions can do.
+
+**Stars: one per cell of a grid, maybe.**
+
+```glsl
+vec3 p = d * cells;                             // direction, scaled into a 3-D grid
+float pixel = length(fwidth(p));                // how far p moves from one pixel to the next
+vec3 cell = floor(p);
+float h = hash(cell);                           // one random number per cell
+if (h >= probability) return vec3(0.0);         // most cells are empty
+vec3 star = cell + 0.2 + 0.6 * vec3(hash(cell + 1.7), …);   // a random spot inside the cell
+float r = max(size, pixel);                     // never smaller than one pixel …
+float intensity = bright * (0.03 + pow(hash(cell + 11.3), 5.0)) * (size * size) / (r * r);  // … same total light
+intensity *= smoothstep(r, 0.0, length(p - star));
+```
+
+- **Jittered grid sampling.** Split space into cells, give each cell a
+  random number, and put at most one star in some cells at a random spot.
+  No texture, no seam, any resolution. Since `d` is now in celestial
+  coordinates, these stars turn with the sky as well.
+- **A power law for brightness.** `pow(hash, 5)` makes most values tiny
+  and a few large: many faint stars, a few bright ones, as in the real sky.
+  A uniform random brightness looks fake at once.
+- **Anti-aliasing a dot smaller than a pixel.** A star of 0.05 cells may be
+  far smaller than a pixel. Then it either hits a pixel centre or misses
+  it, and in VR, where the head never stops moving, stars flicker. `fwidth(p)`
+  (= |dFdx| + |dFdy|, C6) is the size of one pixel in grid units. The star is
+  drawn at least that big, and its brightness is divided by the growth in
+  area (`size² / r²`), so its total light stays the same. The derivative
+  is taken **before** the `if`: neighbouring pixels in a 2 × 2 block must all
+  run the same instructions for derivatives to exist.
+
+**The Milky Way: a band in galactic coordinates.**
+
+```glsl
+float b = asin(dot(d, GAL_POLE));               // galactic latitude: 0 on the plane of the galaxy
+float l = atan(dot(d, GAL_L90), dot(d, GAL_CENTRE));   // galactic longitude: 0 towards its centre
+float width = mix(0.08, 0.17, towards_centre) * (1.0 + 0.6 * fbm(d * 4.0));
+float disc = exp(-pow(b / width, 2.0)) * …;     // a soft band along b = 0
+```
+
+- **Coordinates are dot products.** With three perpendicular unit vectors
+  (galactic pole, centre and longitude 90°, computed once with astropy), `dot`
+  gives the direction's components in that frame. `asin` and `atan` turn them
+  into latitude and longitude. We live inside a flat disc of stars, so it
+  wraps around the sky as a band, wider and brighter towards the centre.
+- **Fractal noise (fBm).** `fbm` adds the same gradient noise (B9) at four
+  scales, each twice as fine and half as strong. The result has structure at
+  every size, like clouds, coastlines or mountains. The factor 2.03 instead of
+  2 keeps the grids of the different scales from lining up into visible
+  patterns.
+- **Ridged noise for dust.** `1.0 - abs(2.0 * fbm(…))` turns every place where
+  the noise crosses zero into a sharp crest. Thresholded, the crests become
+  thin, branching dark filaments: the dust lanes. Dust also reddens the light
+  behind it (blue light is scattered away more), so where there is dust the
+  colour is multiplied towards orange.
+- **Galaxies as ellipses on a tangent plane.** `galaxy()` builds a little flat
+  patch of sky around each galaxy: an east and a north vector, turned by the
+  galaxy's position angle into major and minor axis. On it, a Gaussian blob
+  is the galaxy: Andromeda (with a brighter core), Triangulum and the two
+  Magellanic Clouds, at their real positions. A dot-product test skips the
+  work for directions more than ~25° away.
+- **Work only where it shows.** The noise is the expensive part (each `fbm`
+  is four gradient-noise calls, each eight hashes). The band's noise runs
+  only within ~35° of the galactic plane, the dust only within ~12°, the
+  Clouds' texture only near them. A sky shader runs for nearly every pixel
+  of both eyes, so on a standalone headset this matters.
+
+*Elsewhere:* procedural skies in space games (Elite Dangerous, No Man's Sky)
+work this way. fBm is the workhorse of procedural terrain, clouds and fire,
+ridged noise of mountain ridges, marble veins and lightning, and jittered
+grids place trees and rocks. `fwidth`-based anti-aliasing is used for any
+thin procedural detail (C5, B12).
+
+> **Try it.** In `stars`, replace `pow(hash(cell + 11.3), 5.0)` by
+> `hash(cell + 11.3)` and run with `--sky=simple`. All stars become similar
+> and the sky looks like noise rather than a night sky.
+
+### C8. Planets: positions from orbital elements, light from the Sun (`ephemeris.gd`, `celestial.gd`, `planet.gdshader`)
+
+**Where a planet is.** An orbit is an ellipse, described by six numbers
+(size `a`, shape `e`, tilt `I`, where the tilt's hinge is (`Ω`), where the
+closest point is (`ϖ`), and where the planet is now (`L`)). JPL publishes them
+with their slow change per century. `_orbit_point` turns them into a
+position:
+
+```gdscript
+var ecc := m + e * sin(m)                        # eccentric anomaly: Newton's method for
+for i in 8:                                      # Kepler's equation  M = E - e sin E
+	var d := (m - (ecc - e * sin(ecc))) / (1.0 - e * cos(ecc))
+	ecc += d
+var xp := a * (cos(ecc) - e)                     # position in the orbit's own plane
+var yp := a * sqrt(1.0 - e * e) * sin(ecc)
+# … three rotations (ω, I, Ω) into the ecliptic, one (23.44°) into the celestial equator
+```
+
+Kepler's equation has no closed-form solution, so it is solved by
+**Newton's method**: guess, see how wrong the guess is, divide by the slope,
+correct. It converges in 2–4 steps. The rest is a chain of rotations, each a
+change of frame, as in A3. Checked against astropy's full JPL ephemeris, the
+directions are within a few arcminutes.
+
+**The frame chain.** The Celestial node's rotation is
+
+```gdscript
+Basis(orientation_for(s)) * CARRINGTON_AXES * Ephemeris.icrs_to_carrington(s.unix_time)
+```
+
+read right to left: celestial → Carrington (the IAU rotation of the Sun at
+that moment), Carrington → Godot axes, then the same turn that faces the
+Sun's Earth side to +Z. Between snapshots, both this rotation and the Sun's
+are **slerped** (quaternions, E1). `tests/test_celestial.gd` multiplies Earth's
+ephemeris position through the chain: it must come out along +Z, where the
+Earth arrow points. It does, within 0.02°, for every snapshot. That is the
+habit to keep: test a chain of transforms by sending one known thing through
+it.
+
+**A non-linear scale.** True to scale, Neptune would be 2 km away and Earth
+a grain of 5 mm. `room_distance` keeps directions and squeezes distances
+logarithmically (each doubling of the distance adds the same 2.6 solar
+radii), the same trick as a logarithmic axis on a chart. The labels give the
+true distance in light travel time, so the scale is honest about itself.
+
+**Lighting from the Sun, in the planet's own coordinates.**
+
+```glsl
+void vertex() { local_pos = VERTEX; local_normal = NORMAL; }    // object space, untouched
+void fragment() {
+	vec3 to_sun = normalize(sun_local - local_pos);
+	float lambert = max(dot(normalize(local_normal), to_sun), 0.0);
+	ALBEDO = surface(n) * (1.1 * lambert + 0.03);
+}
+```
+
+Lambert's law again (B10), but with a real light position instead of a
+headlight. The trick is the space: the CPU computes once where the Sun is
+in the planet's own coordinates (`node.transform.affine_inverse() * Vector3.ZERO`
+in `celestial.gd`) and passes it as `sun_local`. Normal, position and light
+are then all in the same space, and the shader needs no matrix at all. Any
+space works for lighting as long as all vectors are in the same one. Pick
+the one that makes the shader simplest.
+
+**Labels that keep their size.** `Label3D.fixed_size` scales a label by its
+distance from the camera, so a name 6 m away is as readable as one 1 m away.
+The galaxies' names sit 600 solar radii out, so they don't shift against the
+stars when you move your head.
+
+*Elsewhere:* GPS satellites broadcast their own orbits as Keplerian elements
+plus corrections, and your phone solves Kepler's equation to find them.
+Satellite trackers, Kerbal Space Program and planetarium software do the
+same. Object-space lighting is common for distant or simple objects;
+`fixed_size` labels are the "billboard UI" of every game (names over
+players, map markers).
+
+> **Try it.** In `celestial.gd → room_distance`, return `au * 8.0` instead
+> (a true linear scale, Earth still at 8 solar radii). Mercury and Venus
+> crowd the Sun, and Neptune is 73 m away, outside any room.
+
+### C9. Shapes cut out by the fragment shader: Saturn's rings and the orbits
+
+**The rings are a square.** A `PlaneMesh` in Saturn's equator, two
+triangles. The fragment shader decides what is ring:
+
+```glsl
+float r = length(local_pos.xz) / planet_radius;        // distance from Saturn's centre
+float density = 0.25 * smoothstep(1.23, 1.26, r) * (1.0 - step(1.52, r))   // C ring: faint
+	+ 0.9 * step(1.52, r) * (1.0 - step(1.95, r))                          // B ring: bright
+	+ 0.6 * step(2.03, r) * (1.0 - smoothstep(2.25, 2.28, r));             // A ring (gap: Cassini division)
+if (density < 0.01) discard;                            // not ring: no pixel at all
+```
+
+`discard` throws the pixel away (as if the triangle had a hole there), and
+`ALPHA = density` makes the rest see-through. Writing `ALPHA` moves the
+material into Godot's transparent pass (E2). `cull_disabled` shows the
+square from both sides. The planet's shadow on the rings is one tiny ray
+test: a ring point is in shadow if it lies on the far side of Saturn as seen
+from the Sun (`dot(p, to_sun) < 0`) and closer than one radius to the line
+through Saturn's centre towards the Sun.
+
+**Orbit lines that step out of your way.** You stand inside the inner orbits,
+so a line can pass right in front of your eyes. In a spatial fragment
+shader, `VERTEX` is the position in view space (camera at the origin, unit
+metres), so `length(VERTEX)` is the distance to the eye:
+
+```glsl
+ALPHA = COLOR.a * smoothstep(near_fade / 3.0, near_fade, length(VERTEX));
+```
+
+*Elsewhere:* cut-outs with `discard`/alpha are how games draw leaves, grass,
+fences and hair on simple quads ("alpha testing"). Fading by camera distance
+is built into Godot's standard material ("Proximity Fade" and "Distance
+Fade"), so objects don't pop through the camera, and into many games' foliage.
+
+> **Try it.** Set `near_fade` in `orbit.gdshader` to `0.0` and turn the
+> camera so Mercury's orbit passes near it: the line cuts straight across
+> the view.
 
 ---
 

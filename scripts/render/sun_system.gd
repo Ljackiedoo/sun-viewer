@@ -13,10 +13,13 @@ extends Node3D
 ##       ├ FieldLines, FieldLinesPrev   ribbon meshes (field_ribbon.gdshader), cross-faded
 ##       └ SeedLines        lines traced live from points the user picked
 ##   ├ EarthMarker      arrow towards Earth
+##   ├ Celestial        ICRS axes (celestial.gd): planets, orbits, names in the sky;
+##   │                  the sky shader uses the same rotation (sky_basis())
 ##   └ InfoLabel
 ##
 ## All data stays in Carrington coordinates; only the two transforms above
-## know how it is placed in the room.
+## know how it is placed in the room. Celestial is turned by the same two
+## plus the Sun's rotation since J2000 (Ephemeris.icrs_to_carrington).
 ##
 ## Styles: EXPLORE (presentational: composite palette, glow, corona, glowing
 ## ribbons) and SCIENCE (exact colour tables, thin lines, nothing added).
@@ -49,6 +52,10 @@ const CORONA_RADIUS := 6.0
 const SHEET_OUTER_RADIUS := 4.0
 const PictureSettings := preload("res://scripts/render/picture_settings.gd")
 const Regions := preload("res://scripts/render/regions.gd")
+const Ephemeris := preload("res://scripts/render/ephemeris.gd")
+const Celestial := preload("res://scripts/render/celestial.gd")
+## Carrington (x, y, z) -> Godot axes: solar north (Carrington z) up.
+const CARRINGTON_AXES := Basis(Vector3(1, 0, 0), Vector3(0, 0, -1), Vector3(0, 1, 0))
 const DEPTH_SCALE := 0.02                   ## R_sun: parallax depth of the darkest lanes at picture depth 1
 const CLOUD_SHADOW := 0.45                  ## shadow strength at the default cloud opacity
 
@@ -96,12 +103,17 @@ var field_lines_prev: MeshInstance3D
 var seed_lines: MeshInstance3D
 var rotation_axis: MeshInstance3D
 var earth_marker: Node3D
+var celestial: Node3D                     ## Celestial (celestial.gd)
 var info_label: Label3D
 
 var _prev_snapshot: Snapshot
 var _blend := 1.0                         # 0 -> 1 during a snapshot transition
 var _orient_from := Quaternion.IDENTITY
 var _orient_to := Quaternion.IDENTITY
+var _sky_from := Quaternion.IDENTITY
+var _sky_to := Quaternion.IDENTITY
+var _time_from := 0.0
+var _time_to := 0.0
 var _line_generation := 0
 var _line_tasks: Array[int] = []
 var _surface_mat: ShaderMaterial
@@ -141,7 +153,7 @@ func _ready() -> void:
 	_add(orientation_node, self, "Orientation")
 	carrington = Node3D.new()
 	_add(carrington, orientation_node, "Carrington")
-	carrington.basis = Basis(Vector3(1, 0, 0), Vector3(0, 0, -1), Vector3(0, 1, 0))
+	carrington.basis = CARRINGTON_AXES
 
 	_surface_mat = ShaderMaterial.new()
 	_surface_mat.shader = SURFACE_SHADER
@@ -199,6 +211,9 @@ func _ready() -> void:
 	rotation_axis.visible = false
 
 	_build_earth_marker()
+	celestial = Celestial.new()
+	_add(celestial, self, "Celestial")
+	celestial.setup(metres_per_rsun)
 	info_label = Label3D.new()
 	_add(info_label, self, "InfoLabel")
 	info_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
@@ -221,9 +236,15 @@ func show_snapshot(s: Snapshot) -> void:
 	snapshot = s
 	_orient_from = orientation_node.basis.get_rotation_quaternion()
 	_orient_to = orientation_for(s)
+	_sky_from = celestial.basis.get_rotation_quaternion()
+	_sky_to = celestial_orientation_for(s)
+	_time_from = celestial.time if animate_change else s.unix_time
+	_time_to = s.unix_time
 	_blend = 0.0 if animate_change else 1.0
 	if not animate_change:
 		orientation_node.basis = Basis(_orient_to)
+		celestial.basis = Basis(_sky_to)
+		celestial.set_time(s.unix_time)
 	source_surface.scale = Vector3.ONE * s.source_surface_radius()
 	if surface_layer != COMPOSITE and not s.has_layer(surface_layer):
 		surface_layer = COMPOSITE if style == Style.EXPLORE else "euv_171"
@@ -244,6 +265,18 @@ static func orientation_for(s: Snapshot) -> Quaternion:
 	var ev := s.earth_view()
 	var b := Basis(Vector3.RIGHT, deg_to_rad(ev.y)) * Basis(Vector3.UP, deg_to_rad(-90.0 - ev.x))
 	return b.get_rotation_quaternion()
+
+
+## Orientation of the Celestial node for `s`: ICRS -> Carrington at the
+## snapshot's time, then the same placement as the Sun's data.
+static func celestial_orientation_for(s: Snapshot) -> Quaternion:
+	var b := Basis(orientation_for(s)) * CARRINGTON_AXES * Ephemeris.icrs_to_carrington(s.unix_time)
+	return b.get_rotation_quaternion()
+
+
+## World -> ICRS rotation for the sky shader (follows the Sun when it is moved).
+func sky_basis() -> Basis:
+	return celestial.global_basis.orthonormalized().transposed()
 
 
 ## One frame of continuous playback: the Sun between snapshots `a` and `b`
@@ -273,6 +306,8 @@ func show_blend(a: Snapshot, b: Snapshot, f: float) -> void:
 		_update_regions()
 		snapshot_shown.emit(b)
 	orientation_node.basis = Basis(orientation_for(a).slerp(orientation_for(b), f))
+	celestial.basis = Basis(celestial_orientation_for(a).slerp(celestial_orientation_for(b), f))
+	celestial.set_time(lerpf(a.unix_time, b.unix_time, f))
 	_set_blend(f)
 	_ribbon_mat.set_shader_parameter("fade", f)
 	_ribbon_prev_mat.set_shader_parameter("fade", 1.0 - f)
@@ -627,6 +662,16 @@ func set_earth_marker(on: bool) -> void:
 	settings_changed.emit()
 
 
+func set_planets(on: bool) -> void:
+	celestial.planets.visible = on
+	settings_changed.emit()
+
+
+func set_sky_names(on: bool) -> void:
+	celestial.sky_names.visible = on
+	settings_changed.emit()
+
+
 # ------------------------------------------------------------------ field lines
 
 ## Shows the PFSS ribbons and current sheet of the current snapshot, from the
@@ -747,6 +792,8 @@ func _process(delta: float) -> void:
 		_blend = minf(_blend + step, 1.0)
 		var e := smoothstep(0.0, 1.0, _blend)
 		orientation_node.basis = Basis(_orient_from.slerp(_orient_to, e))
+		celestial.basis = Basis(_sky_from.slerp(_sky_to, e))
+		celestial.set_time(lerpf(_time_from, _time_to, e))
 		_set_blend(e)
 		if _blend >= 1.0:
 			_prev_snapshot = null
