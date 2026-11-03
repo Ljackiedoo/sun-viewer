@@ -25,6 +25,8 @@ uniform float intensity = 1.0;
 uniform float fade = 1.0;
 uniform float ray_strength = 0.22;
 uniform float ray_drift = 0.0;            // slow change of the rays over time, 0 = static
+uniform bool fine_rays = true;            // second, finer octave of rays (off on Performance)
+uniform float reach = 4.5;                // R_sun: the glow fades to nothing here
 
 varying vec3 model_pos;
 
@@ -51,12 +53,18 @@ void fragment() {
 		c = normalize(c + vec3(1e-4));
 		b = 1.0;
 	}
-	vec3 dir = normalize(c);
-
-	// Radial falloff: a steep inner part plus a slow outer part (~ b^-2.5).
+	// Radial falloff: a steep inner part plus a slow outer part (~ b^-2.5),
+	// faded out towards `reach`. In VR you stand inside this shell, so it
+	// covers every pixel of both eyes: rays that pass too far from the Sun to
+	// pick up any light skip all the texture reads and noise below.
 	float h = b - 1.0;
 	float inner = exp(-h / 0.09);
-	float outer = pow(b, -4.0);
+	float outer = pow(b, -4.0) * (1.0 - smoothstep(reach - 1.2, reach, b));
+	float base = (inner * 1.3 + outer * 0.35) * intensity * fade;
+	if (base < 2e-4) {
+		discard;
+	}
+	vec3 dir = normalize(c);
 
 	// Structure from the PFSS model. The open-field map is coarse (1 deg), so
 	// average a few taps around the direction for soft edges.
@@ -78,14 +86,16 @@ void fragment() {
 	// thinner than a pixel.
 	float tt = TIME * ray_drift;
 	float fine = 1.0 - smoothstep(0.3, 0.6, 55.0 * length(fwidth(dir)));
-	float rays = 0.5 + 0.7 * gnoise(dir * 22.0 + vec3(0.0, 0.0, h * 0.5 + tt))
-			+ 0.25 * fine * gnoise(dir * 55.0 + vec3(h * 1.2, 0.0, tt * 1.7));
+	float rays = 0.5 + 0.7 * gnoise(dir * 22.0 + vec3(0.0, 0.0, h * 0.5 + tt));
+	if (fine_rays && fine > 0.0) {
+		rays += 0.25 * fine * gnoise(dir * 55.0 + vec3(h * 1.2, 0.0, tt * 1.7));
+	}
 	rays = clamp(rays, 0.0, 1.0);
 
 	float near_structure = 0.55 + 0.45 * closedness;
 	float far_structure = 0.3 + 0.7 * belt;
 	float s = mix(near_structure, far_structure, smoothstep(0.15, 1.0, h));
-	float light = (inner * 1.3 + outer * 0.35) * s * (1.0 - ray_strength + ray_strength * 2.0 * rays);
+	float light = base * s * (1.0 - ray_strength + ray_strength * 2.0 * rays);
 	vec3 col = mix(color_inner, color_outer, smoothstep(0.0, 1.5, h));
-	ALBEDO = col * light * intensity * fade;
+	ALBEDO = col * light;
 }

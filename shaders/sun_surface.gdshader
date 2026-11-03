@@ -234,9 +234,12 @@ void fragment() {
 		vec2 duv = max(1.0 / tex_size, 0.5 * vec2(max(abs(gdx.x), abs(gdy.x)), max(abs(gdx.y), abs(gdy.y))));
 		// Slope per radian (lon: one turn of uv.x is TAU, lat: uv.y spans PI).
 		vec2 k = relief * 0.0736 / (2.0 * duv * vec2(TAU, PI));
-		float tx = level(uv + vec2(duv.x, 0.0), g) - level(uv - vec2(duv.x, 0.0), g);
-		float ty = level(uv - vec2(0.0, duv.y), g) - level(uv + vec2(0.0, duv.y), g);
-		vec3 grad = (k.x * tx / max(cos(lat), 0.15) * e_lon + k.y * ty * e_lat);
+		vec3 grad = vec3(0.0);
+		if (relief > 0.0) {                   // 4 more reads of 2-4 textures: skipped on Performance
+			float tx = level(uv + vec2(duv.x, 0.0), g) - level(uv - vec2(duv.x, 0.0), g);
+			float ty = level(uv - vec2(0.0, duv.y), g) - level(uv + vec2(0.0, duv.y), g);
+			grad = k.x * tx / max(cos(lat), 0.15) * e_lon + k.y * ty * e_lat;
+		}
 		float cells = 0.5;
 		if (shimmer > 0.0) {
 			float tt = TIME * boil_speed;

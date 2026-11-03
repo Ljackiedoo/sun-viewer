@@ -21,6 +21,7 @@ const RANGES := {
 	"lines": [1.0, 0.0, 2.0],            # field-line brightness, factor (both styles)
 	"corona": [1.0, 0.0, 2.0],           # corona and chromosphere glow around the Sun, factor
 	"sky": [1.0, 0.0, 3.0],              # stars and Milky Way, factor (both styles)
+	"vr_resolution": [1.0, 0.6, 1.4],    # 3D render resolution in VR, factor on the quality's default
 }
 
 var values := {}

@@ -115,10 +115,12 @@ void fragment() {
 	// Structure leans and frays with height, so the glow is not a stack of
 	// identical copies of the surface. The lean varies slowly across the Sun,
 	// so it is computed once per ray (at its lowest point), not per sample.
-	vec3 low = cam + d * clamp(-b, t0, t1);
-	vec3 low_dir = normalize(low);
-	vec3 w = vec3(gnoise(low_dir * 5.0 + vec3(0.0, 0.0, tt)), gnoise(low_dir * 5.0 + vec3(3.1, 7.2, tt)),
-			gnoise(low_dir * 5.0 + vec3(5.4, 1.9, tt))) * swirl;
+	vec3 w = vec3(0.0);
+	if (swirl > 0.0) {
+		vec3 low_dir = normalize(cam + d * clamp(-b, t0, t1));
+		w = vec3(gnoise(low_dir * 5.0 + vec3(0.0, 0.0, tt)), gnoise(low_dir * 5.0 + vec3(3.1, 7.2, tt)),
+				gnoise(low_dir * 5.0 + vec3(5.4, 1.9, tt))) * swirl;
+	}
 	vec3 acc = vec3(0.0);
 	float t = t0;
 	for (int i = 0; i < 64; i++) {

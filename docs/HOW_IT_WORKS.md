@@ -404,7 +404,7 @@ SunSystem              scale: metres per solar radius (0.3 m desktop, 0.5 m VR);
         ├── Surface          unit sphere, sun_surface.gdshader
         ├── Atmosphere       sphere r = 1.3, sun_atmosphere.gdshader (ray-marched glow)
         ├── Chromosphere     sphere r = 1.025, chromosphere.gdshader (when there is no atmosphere)
-        ├── Corona           sphere r = 6 seen from inside, corona.gdshader
+        ├── Corona           sphere r = 4.6 seen from inside, corona.gdshader
         ├── SourceSurface    sphere r = 2.5, source_surface.gdshader (off by default)
         ├── CurrentSheet(+Prev)   current_sheet.gdshader
         ├── FieldLines(+Prev)     ribbons, field_ribbon.gdshader
@@ -440,7 +440,8 @@ What `SunSystem` does, grouped:
   `_apply_surface_layer`, which feeds the chosen layer's texture and colour
   scale to the surface shader.
 - **Style, quality, picture.** `set_style` (Explore / Science), `set_quality`
-  (Powerful / Performance) and the user's Picture sliders (`picture`,
+  (Powerful / Performance; remembered in `user://settings.cfg`, and on the
+  first run Performance on integrated graphics) and the user's Picture sliders (`picture`,
   `PictureSettings`) end in `_apply_style` and `_apply_depth`, which set shader
   parameters. Many small `set_…` functions switch single layers on and off.
 - **Field-line meshes.** Building ribbons for 1 450 lines takes ~150 ms, too
@@ -544,7 +545,8 @@ match the colour tables exactly.
   SVS's *Deep Star Maps 2020*: `python/make_sky_texture.py` reads the HDR
   `.exr`, scales it so the brightest stars reach white and saves it as an sRGB
   JPEG; Godot stores it compressed on the GPU (22 MB with mipmaps). On
-  Performance the procedural sky is used instead (no texture).
+  Performance on a standalone headset the procedural sky is used instead (no
+  texture); on a PC the map stays, as it costs less GPU time per pixel.
 - **The stars** themselves are drawn from a catalogue, not the map: at 23
   texels per degree the map's stars are blobs a few headset pixels wide that
   swim as the head moves. `python/make_star_catalog.py` turns the HYG

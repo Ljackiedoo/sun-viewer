@@ -790,7 +790,7 @@ ghost and hologram effects.
 
 ### C3. The corona: integrating along a ray, analytically (`corona.gdshader`)
 
-The corona is drawn on the **inside** of a big sphere (radius 6, `cull_front`:
+The corona is drawn on the **inside** of a big sphere (radius 4.6, `cull_front`:
 only the triangles facing inward are drawn; the camera is inside it). For each
 of its pixels, the shader thinks of the **view ray** through that pixel:
 
@@ -1607,10 +1607,19 @@ off-centre).
   and stars drawn as dots of a fixed pixel size (`stars.gdshader`). Lights
   are fixed in the room (B10), not to the head.
 - **Frame budget.** 72–90 frames per second, i.e. 11–14 ms for both eyes,
-  every frame, or the user feels sick. Hence the *Performance* quality: fewer
-  field lines, no relief, no parallax, fewer atmosphere samples, less glow, a
-  coarser sphere, 2× instead of 4× MSAA (multisample anti-aliasing: smooth
-  triangle edges by testing several sample points per pixel). The project
+  every frame, or the user feels sick. A Quest 2 over Link wants two images
+  of about 1 800 × 1 900 pixels: 7 million pixels per frame, so on a weak GPU
+  the cost is almost all *per pixel*. Hence the *Performance* quality: 3-D at
+  75 % resolution per axis (`scaling_3d_scale`, 56 % of the pixels,
+  "Resolution in VR" in Picture scales it further), foveated shading
+  (`Viewport.VRS_XR`: the edges of the view shaded at a lower rate, on GPUs
+  that support variable rate shading), no MSAA (multisample anti-aliasing),
+  fewer field lines, no relief or parallax, 12 atmosphere samples, one
+  octave of corona rays, less glow, a coarser sphere. Shaders that cover the
+  whole view get early exits: you stand inside the corona's shell, so rays
+  that pass too far from the Sun to pick up light `discard` before any
+  texture read. (FSR upscaling would be sharper than bilinear, but breaks
+  multiview rendering in Godot 4.7.) The project
   also submits the depth buffer to the OpenXR runtime
   (`xr/openxr/submit_depth_buffer`), so its reprojection keeps the world
   steady when a frame is late, and turns on debanding: dark, smooth

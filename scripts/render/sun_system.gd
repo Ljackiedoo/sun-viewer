@@ -49,7 +49,7 @@ const ATMOSPHERE_TOP := 0.3                 ## R_sun: the glowing atmosphere rea
 const COMPOSITE := "sun"
 const SEED_RADIUS := 1.01
 const MAX_SEED_LINES := 64
-const CORONA_RADIUS := 6.0
+const CORONA_RADIUS := 4.6                  ## the glow fades out by 4.5 R_sun (corona.gdshader `reach`)
 const SHEET_OUTER_RADIUS := 4.0
 const PictureSettings := preload("res://scripts/render/picture_settings.gd")
 const Regions := preload("res://scripts/render/regions.gd")
@@ -480,6 +480,7 @@ func _apply_style() -> void:
 	_chromo_mat.set_shader_parameter("intensity", 1.6 * glow)
 	_corona_mat.set_shader_parameter("intensity", glow)
 	_corona_mat.set_shader_parameter("ray_drift", 0.01 if animate else 0.0)
+	_corona_mat.set_shader_parameter("fine_rays", powerful)
 	_apply_depth()
 	m.set_shader_parameter("hdr_gain", picture.value("highlights"))
 	m.set_shader_parameter("rim_strength", 1.4 if explore else 0.0)
@@ -512,7 +513,8 @@ func _apply_depth() -> void:
 	var strength := picture.value("clouds")
 	atmosphere.visible = on and show_clouds and strength > 0.0
 	_atmo_mat.set_shader_parameter("intensity", ATMOSPHERE_INTENSITY * strength / 0.7)
-	_atmo_mat.set_shader_parameter("max_steps", 40 if powerful else 16)
+	_atmo_mat.set_shader_parameter("max_steps", 40 if powerful else 12)
+	_atmo_mat.set_shader_parameter("swirl", 0.25 if powerful else 0.0)
 	_atmo_mat.set_shader_parameter("drift", 0.015 if animate else 0.0)
 	chromosphere.visible = style == Style.EXPLORE and picture.value("corona") > 0.0 and not atmosphere.visible
 	var depth := picture.value("depth")

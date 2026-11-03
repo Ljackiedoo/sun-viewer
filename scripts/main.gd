@@ -16,7 +16,8 @@ extends Node3D
 ##   --seeds=lon,lat;...     trace field lines from these Carrington positions (deg)
 ##   --no-lines              hide the PFSS field lines
 ##   --style=science         Science style (default: explore)
-##   --quality=performance   for standalone headsets / integrated GPUs (default: powerful)
+##   --quality=performance   for standalone headsets / integrated GPUs (default: the last choice;
+##                           first run: performance on integrated graphics, else powerful)
 ##   --no-animate            no pulses / shimmer / flow
 ##   --no-corona --no-sheet  hide the corona glow / the current sheet
 ##   --no-clouds --no-depth  hide the glowing atmosphere / the parallax depth
@@ -52,6 +53,8 @@ const SUN_HOME_XR := Transform3D(Basis.IDENTITY, Vector3(0, 1.5, -2.6))
 const XR_METRES_PER_RSUN := 0.5
 ## The real night sky (NASA SVS Deep Star Maps 2020; python/make_sky_texture.py).
 const SKY_MAP := "res://assets/sky/starmap_8k.jpg"
+## Settings that are not about the picture (the graphics quality), kept between sessions.
+const SETTINGS := "user://settings.cfg"
 
 @onready var sun: SunSystem = $SunSystem
 @onready var library: SnapshotLibrary = $SnapshotLibrary
@@ -407,10 +410,12 @@ func _on_snapshot_loaded(s: Snapshot) -> void:
 func _apply_view_args() -> void:
 	if _args.get("style", "") == "science":
 		sun.set_style(SunSystem.Style.SCIENCE)
-	if _args.get("quality", "") == "performance":
-		sun.set_quality(SunSystem.Quality.PERFORMANCE)
-	var powerful := sun.quality == SunSystem.Quality.POWERFUL
-	set_sky_map(_args.get("sky", "map" if powerful else "simple") == "map")
+	var q := _saved_quality()
+	if _args.has("quality"):
+		q = SunSystem.Quality.PERFORMANCE if _args["quality"] == "performance" else SunSystem.Quality.POWERFUL
+	if q != sun.quality:
+		sun.set_quality(q)
+	set_sky_map(_args.get("sky", "map" if _default_sky_map(q) else "simple") == "map")
 	if _args.has("no-planets"):
 		sun.set_planets(false)
 	if _args.has("no-sky-names"):
@@ -492,7 +497,21 @@ func _apply_environment() -> void:
 	environment.adjustment_saturation = pic.value("saturation")
 	_sky_mat.set_shader_parameter("brightness", pic.value("sky"))
 	stars.set_brightness(pic.value("sky"))
-	get_viewport().msaa_3d = Viewport.MSAA_4X if powerful else Viewport.MSAA_2X
+	var vp := get_viewport()
+	if in_vr():
+		# Pixels are what a weak GPU runs out of: a headset wants two images of
+		# ~1800 x 1900 at 72-90 Hz. Performance renders 3D at 75 % of that per
+		# axis (56 % of the pixels) and stretches it to the headset's size,
+		# (bilinear: FSR breaks multiview rendering in Godot 4.7), shades the edges of
+		# the view at a lower rate (foveated, where the GPU supports variable
+		# rate shading) and leaves out MSAA: the soft glows hide the edges.
+		# "Resolution in VR" (Picture) scales this further either way.
+		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+		vp.scaling_3d_scale = clampf((1.0 if powerful else 0.75) * pic.value("vr_resolution"), 0.4, 1.5)
+		vp.vrs_mode = Viewport.VRS_DISABLED if powerful else Viewport.VRS_XR
+		vp.msaa_3d = Viewport.MSAA_4X if powerful else Viewport.MSAA_DISABLED
+	else:
+		vp.msaa_3d = Viewport.MSAA_4X if powerful else Viewport.MSAA_2X
 	view_changed.emit()
 
 
@@ -500,11 +519,34 @@ func set_style(s: SunSystem.Style) -> void:
 	sun.set_style(s)
 
 
-## Performance also switches to the procedural sky (the star map is a 22 MB
-## texture); the Settings panel can change that afterwards.
+## The choice is remembered. On a standalone headset Performance also
+## switches to the procedural sky (the star map is a 22 MB texture); on a
+## PC the map stays, as it is much cheaper to draw than the procedural sky.
 func set_quality(q: SunSystem.Quality) -> void:
 	sun.set_quality(q)
-	set_sky_map(q == SunSystem.Quality.POWERFUL)
+	set_sky_map(_default_sky_map(q))
+	var cfg := ConfigFile.new()
+	cfg.load(SETTINGS)
+	cfg.set_value("app", "quality", int(q))
+	cfg.save(SETTINGS)
+
+
+## The quality chosen last time; on the first run, Performance on integrated
+## graphics (thin laptops, handhelds), Powerful otherwise.
+func _saved_quality() -> SunSystem.Quality:
+	var cfg := ConfigFile.new()
+	if cfg.load(SETTINGS) == OK and cfg.has_section_key("app", "quality"):
+		return SunSystem.Quality.PERFORMANCE if int(cfg.get_value("app", "quality")) == SunSystem.Quality.PERFORMANCE else SunSystem.Quality.POWERFUL
+	if RenderingServer.get_video_adapter_type() == RenderingDevice.DEVICE_TYPE_INTEGRATED_GPU:
+		print("Integrated graphics: starting on Performance quality")
+		return SunSystem.Quality.PERFORMANCE
+	return SunSystem.Quality.POWERFUL
+
+
+## The star map unless on Performance on a standalone headset (memory there
+## is short; on a PC the map costs less GPU time than the procedural sky).
+func _default_sky_map(q: SunSystem.Quality) -> bool:
+	return q == SunSystem.Quality.POWERFUL or not OS.has_feature("mobile")
 
 
 ## The real star map or the procedural sky. The map is loaded only when shown
