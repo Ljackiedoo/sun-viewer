@@ -11,11 +11,16 @@ extends RefCounted
 ##   * a strength value (log |B| -> 0..1) that widens and brightens the line,
 ##   * a radial fade so open field dissolves towards the source surface.
 
-## Artistic palette (Explore mode): small, low loops are hot gold, large loops
-## deeper orange, open field pale and faint.
-const LOOP_HOT := Color(1.0, 0.72, 0.30)
-const LOOP_LARGE := Color(1.0, 0.42, 0.12)
-const OPEN_FIELD := Color(1.0, 0.80, 0.58)
+## Artistic palette (Explore mode). A loop glows as brightly as the 171 A
+## image is at its two footpoints (hot, dense loops sit in bright active
+## regions, the way SDO sees them), from a faint deep orange through gold to
+## white-hot, and fades with height above the surface with a scale height
+## that grows with its brightness. Open field is a faint pearly white, like
+## the streamers of the corona it belongs to.
+const LOOP_FAINT := Color(1.0, 0.40, 0.12)
+const LOOP_HOT := Color(1.0, 0.72, 0.32)
+const LOOP_WHITE := Color(1.0, 0.93, 0.80)
+const OPEN_FIELD := Color(0.86, 0.90, 1.0)
 ## Lines narrow and fade to nothing over this arc length (R_sun) where they
 ## meet the photosphere, so footpoints dissolve into the surface instead of
 ## ending in a square cut.
@@ -23,8 +28,10 @@ const TAPER_LENGTH := 0.06
 
 
 ## `override` (alpha > 0) gives every line that colour, e.g. user-traced lines.
+## `euv` (the 171 A image) and its log display range light the loops in
+## Artistic colour mode.
 static func build_arrays(lines: FieldLineSet, opt: FieldLineMesh.Options, grid: FieldGrid,
-		override := Color(0, 0, 0, 0)) -> Array:
+		override := Color(0, 0, 0, 0), euv: Image = null, euv_range := Vector2(10.0, 3000.0)) -> Array:
 	var verts := PackedVector3Array()
 	var normals := PackedVector3Array()
 	var uvs := PackedVector2Array()
@@ -59,6 +66,17 @@ static func build_arrays(lines: FieldLineSet, opt: FieldLineMesh.Options, grid: 
 		for i in range(a, b):
 			apex = maxf(apex, lines.points[i].length())
 		var base := override if override.a > 0.0 else _line_color(lines, l, opt.color_mode, apex, rss)
+		# Artistic: brightness from the EUV image at the footpoints.
+		var glow := -1.0
+		if override.a <= 0.0 and opt.color_mode == FieldLineMesh.ColorMode.ARTISTIC and euv != null:
+			if pol == 0:
+				glow = 0.5 * (_euv_level(euv, euv_range, lines.points[a]) + _euv_level(euv, euv_range, lines.points[b - 1]))
+				var e := glow
+				var c3 := LOOP_FAINT.lerp(LOOP_HOT, smoothstep(0.0, 0.6, e)).lerp(LOOP_WHITE, 0.6 * smoothstep(0.6, 1.0, e))
+				base = Color(c3, 0.1 + 1.5 * pow(e, 2.2))
+			else:
+				base = Color(OPEN_FIELD, 0.12)
+		var scale_h := 0.12 + 0.5 * maxf(glow, 0.0)   # R_sun: hotter loops reach higher
 
 		# Arc length along the field.
 		var total := 0.0
@@ -82,6 +100,8 @@ static func build_arrays(lines: FieldLineSet, opt: FieldLineMesh.Options, grid: 
 			var fade := 1.0
 			if pol != 0:
 				fade = 1.0 - 0.97 * smoothstep(1.0, 1.0 + 0.55 * (rss - 1.0), p.length())
+			elif glow >= 0.0:
+				fade = exp(-maxf(p.length() - 1.0, 0.0) / scale_h)
 			var c := base
 			if opt.color_mode == FieldLineMesh.ColorMode.FIELD_STRENGTH:
 				c = Colormap.sample("inferno", strength * 0.9 + 0.1)
@@ -129,13 +149,37 @@ static func mesh_from_arrays(arrays: Array) -> ArrayMesh:
 	return mesh
 
 
+## The 171 A image at a point (Carrington, near the surface), 0..1 on its log
+## display range, averaged over a few pixels.
+static func _euv_level(img: Image, rng: Vector2, p: Vector3) -> float:
+	var w := img.get_width()
+	var h := img.get_height()
+	var n := p.normalized()
+	var x := int(fposmod(atan2(n.y, n.x) / TAU, 1.0) * w)
+	var y := clampi(int((0.5 - asin(clampf(n.z, -1.0, 1.0)) / PI) * h), 0, h - 1)
+	var sum := 0.0
+	var count := 0
+	for dy in [-2, 0, 2]:
+		for dx in [-2, 0, 2]:
+			var v := img.get_pixel(posmod(x + dx, w), clampi(y + dy, 0, h - 1)).r
+			if not is_nan(v):
+				sum += log(maxf(v, 1e-6))
+				count += 1
+	if count == 0:
+		return 0.0
+	var lo := log(maxf(rng.x, 1e-6))
+	var hi := log(maxf(rng.y, rng.x * 1.0001))
+	return clampf((sum / count - lo) / (hi - lo), 0.0, 1.0)
+
+
 static func _line_color(lines: FieldLineSet, l: int, mode: int, apex: float, rss: float) -> Color:
 	match mode:
 		FieldLineMesh.ColorMode.ARTISTIC:
+			# Without an EUV image: low loops gold, large ones deeper orange.
 			if lines.polarity[l] != 0:
-				return Color(OPEN_FIELD, 0.28)
+				return Color(OPEN_FIELD, 0.2)
 			var big := clampf((apex - 1.0) / (0.6 * (rss - 1.0)), 0.0, 1.0)
-			return Color(LOOP_HOT.lerp(LOOP_LARGE, big), 1.0)
+			return Color(LOOP_HOT.lerp(LOOP_FAINT, big), 1.0)
 		FieldLineMesh.ColorMode.SEED_KIND:
 			return Color(FieldLineMesh.SEED_COLORS[clampi(lines.seed_kind[l], 0, 2)], 0.8)
 		FieldLineMesh.ColorMode.FIELD_STRENGTH:

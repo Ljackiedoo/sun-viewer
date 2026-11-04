@@ -21,8 +21,20 @@
 //
 // The ray is marched with steps that shrink close to the surface, where the
 // light is, so ~30 samples are enough even for grazing rays at the limb.
+//
+// Prominences. Filaments, the long dark threads on the disc, are clouds of
+// cool, dense gas held up by the magnetic field; seen at the limb against
+// dark space the same clouds glow red in 304 A: prominences. They form above
+// polarity inversion lines, where the surface field changes sign between
+// flux regions. This shader finds those lines in the magnetogram (where the
+// smoothed field is zero and changes steeply, |B| / |grad B| small) and
+// stands thin vertical sheets of threaded gas on them. The gas both glows
+// (red, 304 A) and blocks the light behind it, which is why the same sheet
+// is a dark filament on the disc and a bright prominence off the limb: the
+// blend mode is premultiplied alpha (light added, the background dimmed by
+// the transmittance).
 shader_type spatial;
-render_mode unshaded, blend_add, depth_draw_never, cull_disabled, fog_disabled;
+render_mode unshaded, blend_premul_alpha, depth_draw_never, cull_disabled, fog_disabled;
 
 uniform sampler2D src_tex : filter_linear_mipmap, repeat_enable;    // current snapshot
 uniform sampler2D src_prev : filter_linear_mipmap, repeat_enable;   // previous snapshot (cross-fade)
@@ -41,6 +53,15 @@ uniform float lod_rise = 18.0;            // mip levels per R_sun of height (glo
 uniform int max_steps = 40;
 uniform float swirl = 0.25;                // sideways drift of structure with height
 uniform float drift = 0.0;                // animation speed of the swirl, 0 = static
+
+uniform bool prominences = false;
+uniform sampler2D br_tex : filter_linear_mipmap, repeat_enable;     // surface Br (magnetogram), Gauss
+uniform sampler2D fibre_tex : filter_linear_mipmap_anisotropic, repeat_enable;   // seamless noise
+uniform vec3 prom_color : source_color = vec3(1.0, 0.32, 0.22);
+uniform float prom_gain = 10.0;           // glow of the gas
+uniform float prom_absorb = 35.0;         // how strongly it blocks light behind it
+uniform float prom_height = 0.11;         // R_sun, tallest parts
+uniform float prom_gradient = 0.25;       // G per magnetogram texel: weaker inversion lines are skipped
 
 varying vec3 model_pos;
 
@@ -68,6 +89,26 @@ float level_at(vec2 uv, float lod) {
 		return a;
 	}
 	return mix(map_level(textureLod(src_prev, uv, lod).r), a, blend);
+}
+
+// Where prominences stand, 0..1: near a polarity inversion line of the
+// smoothed field (distance |B| / |grad B|, in magnetogram texels) with a
+// steep enough change across it. The sheet widens a little with height.
+float prominence_mask(vec2 uv, float h) {
+	vec2 size = vec2(textureSize(br_tex, 0));
+	float lod = 3.5;                          // ~11 texels: the large-scale field
+	vec2 du = vec2(4.0 / size.x, 0.0);
+	vec2 dv = vec2(0.0, 4.0 / size.y);
+	float b0 = textureLod(br_tex, uv, lod).r;
+	float gx = (textureLod(br_tex, uv + du, lod).r - textureLod(br_tex, uv - du, lod).r) / 8.0;
+	float gy = (textureLod(br_tex, uv + dv, lod).r - textureLod(br_tex, uv - dv, lod).r) / 8.0;
+	float g = length(vec2(gx, gy)) + 1e-6;
+	float dist = abs(b0) / g;
+	float width = 1.5 + 30.0 * h;
+	// Not at the poles, where the map's grid squeezes together.
+	float lat_ok = 1.0 - smoothstep(0.38, 0.45, abs(uv.y - 0.5));
+	float x = dist / width;
+	return exp(-x * x * x * x) * smoothstep(prom_gradient, 2.8 * prom_gradient, g) * lat_ok;   // flat-topped: crisp sides
 }
 
 void vertex() {
@@ -121,16 +162,20 @@ void fragment() {
 		w = vec3(gnoise(low_dir * 5.0 + vec3(0.0, 0.0, tt)), gnoise(low_dir * 5.0 + vec3(3.1, 7.2, tt)),
 				gnoise(low_dir * 5.0 + vec3(5.4, 1.9, tt))) * swirl;
 	}
-	vec3 acc = vec3(0.0);
+	vec3 acc = vec3(0.0);                     // EUV glow
+	vec3 acc_p = vec3(0.0);                   // prominence glow
+	float trans = 1.0;                        // how much light from behind still gets through
 	float t = t0;
-	for (int i = 0; i < 64; i++) {
+	for (int i = 0; i < 96; i++) {
 		if (i >= max_steps || t >= t1) {
 			break;
 		}
 		vec3 q0 = cam + d * t;
 		float h0 = length(q0) - 1.0;
-		// Short steps near the surface, long ones high up.
-		float dt = min(clamp(0.22 * h0 + 0.004, 0.004, 0.05), t1 - t);
+		// Short steps near the surface, long ones high up (shorter still with
+		// prominences: their sheets are only ~0.01 R_sun thick).
+		float dt = prominences ? clamp(0.12 * h0 + 0.003, 0.003, 0.05) : clamp(0.22 * h0 + 0.004, 0.004, 0.05);
+		dt = min(dt, t1 - t);
 		vec3 q = cam + d * (t + dt * (0.25 + 0.5 * jitter));
 		float r = length(q);
 		float h = max(r - 1.0, 0.0);
@@ -146,9 +191,26 @@ void fragment() {
 			// Bright regions weigh more, but not so much that they burn out.
 			float dens = e * (0.35 + 0.65 * e) * exp(-h / H) / H;
 			vec3 col = texture(palette, vec2(clamp(palette_span.x + palette_span.y * v, 0.0, 1.0), 0.5)).rgb;
-			acc += col * dens * dt;
+			acc += trans * col * dens * dt;
+		}
+		if (prominences && h < prom_height * 1.5) {
+			vec2 puv = lonlat_uv(dir);
+			float pm = prominence_mask(puv, h);
+			if (pm > 0.002) {
+				// Vertical threads (noise of the position on the surface only) and
+				// a height that varies along the filament.
+				float plod = log2(max(pixel_angle * t * 1024.0 * 90.0 / TAU, 1.0));
+				float threads = textureLod(fibre_tex, puv * vec2(90.0, 45.0), plod).r;
+				threads = threads * threads * threads;
+				float top_h = prom_height * (0.3 + 1.0 * textureLod(fibre_tex, puv * vec2(14.0, 7.0) + 0.41, 0.0).r);
+				float prof = smoothstep(0.002, 0.008, h) * (1.0 - smoothstep(0.6 * top_h, top_h, h));
+				float pd = pm * prof * (0.12 + 3.0 * threads);
+				acc_p += trans * prom_color * pd * dt;
+				trans *= exp(-prom_absorb * pd * dt);
+			}
 		}
 		t += dt;
 	}
-	ALBEDO = acc * intensity;
+	ALBEDO = acc * intensity + acc_p * prom_gain;
+	ALPHA = 1.0 - trans;
 }

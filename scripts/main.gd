@@ -474,27 +474,38 @@ func _on_snapshot_built(dir: String) -> void:
 
 # ------------------------------------------------------------------ misc
 
-## Post-processing per style: Explore glows (HDR bloom, filmic ACES tone
-## mapping); Science shows colour tables exactly (linear, no bloom).
-## Glow is costly on standalone headsets, so Performance turns it down.
-## The user's Picture settings scale exposure, glow and colour strength.
+## Post-processing per style. Explore: HDR bloom and AgX tone mapping, which
+## rolls bright, saturated colours off gracefully towards white instead of
+## bleaching them (ACES turns the orange Sun yellow-white at the top), so
+## active regions keep their colour and structure. The bloom mixes a little of
+## a wide, soft blur into the picture (energy-conserving, like the scatter of
+## light in an eye or a lens) rather than adding a halo on top. Science shows
+## colour tables exactly (linear, no bloom). Glow is costly on standalone
+## headsets, so Performance turns it down. The user's Picture settings scale
+## exposure, glow and colour strength.
 func _apply_environment() -> void:
 	var explore := sun.style == SunSystem.Style.EXPLORE
 	var powerful := sun.quality == SunSystem.Quality.POWERFUL
 	var pic := sun.picture
 	environment.glow_enabled = explore and pic.value("glow") > 0.0
-	environment.glow_intensity = (0.7 if powerful else 0.5) * pic.value("glow")
+	environment.glow_blend_mode = Environment.GLOW_BLEND_MODE_MIX
+	environment.glow_mix = (0.14 if powerful else 0.09) * pic.value("glow")
+	environment.glow_intensity = 1.0
 	environment.glow_strength = 1.0
-	environment.glow_bloom = 0.03
-	environment.glow_hdr_threshold = 1.0
-	environment.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
+	environment.glow_bloom = 0.0
+	environment.glow_hdr_threshold = 0.8
+	environment.glow_hdr_scale = 2.0
+	environment.glow_normalized = true
 	for i in 7:
-		environment.set_glow_level(i, [0.0, 0.6, 1.0, 1.0, 0.8, 0.6 if powerful else 0.0, 0.0][i])
-	environment.tonemap_mode = Environment.TONE_MAPPER_ACES if explore else Environment.TONE_MAPPER_LINEAR
-	environment.tonemap_exposure = pic.value("brightness")
+		environment.set_glow_level(i, [0.0, 0.25, 0.55, 0.9, 1.0, 0.8 if powerful else 0.0, 0.5 if powerful else 0.0][i])
+	environment.tonemap_mode = Environment.TONE_MAPPER_AGX if explore else Environment.TONE_MAPPER_LINEAR
+	environment.tonemap_agx_white = 10.0
+	environment.tonemap_agx_contrast = 1.65
+	environment.tonemap_exposure = pic.value("brightness") * (1.55 if explore else 1.0)
 	# Colour strength only in Explore: Science shows its colour tables unchanged.
-	environment.adjustment_enabled = explore and not is_equal_approx(pic.value("saturation"), 1.0)
-	environment.adjustment_saturation = pic.value("saturation")
+	# AgX desaturates towards white more than ACES; Explore gives a little back.
+	environment.adjustment_enabled = explore
+	environment.adjustment_saturation = pic.value("saturation") * (1.5 if explore else 1.0)
 	_sky_mat.set_shader_parameter("brightness", pic.value("sky"))
 	stars.set_brightness(pic.value("sky"))
 	# In VR the render resolution is the one the OpenXR runtime asks for (set

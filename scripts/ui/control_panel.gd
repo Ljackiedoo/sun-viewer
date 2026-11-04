@@ -328,6 +328,7 @@ func _build_picture(box: VBoxContainer) -> void:
 	_picture_explore = VBoxContainer.new()
 	box.add_child(_picture_explore)
 	_picture_slider(_picture_explore, "contrast", "Contrast")
+	_picture_slider(_picture_explore, "detail", "Fine detail")
 	_picture_slider(_picture_explore, "highlights", "Glowing highlights")
 	_picture_slider(_picture_explore, "highlight_detail", "Detail in bright areas")
 	_picture_explore.add_child(UiKit.label("Higher keeps colour and structure in the brightest regions "
@@ -340,6 +341,7 @@ func _build_picture(box: VBoxContainer) -> void:
 	_picture_explore.add_child(_picture_powerful)
 	_picture_slider(_picture_powerful, "relief", "Surface relief")
 	_picture_slider(_picture_powerful, "depth", "Depth")
+	_picture_slider(_picture_powerful, "prominences", "Prominences")
 	UiKit.button(box, "Reset picture", app.sun.reset_picture)
 
 

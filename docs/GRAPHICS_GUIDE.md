@@ -533,6 +533,10 @@ the same differences are the Sobel operator (edge detection).
 
 ### B9. Procedural noise: the "boiling plasma"
 
+*(Switched off by default since the detail enhancement of B13: real
+structure, brought out, looks better than invented granulation. The code
+stays, and `shimmer` turns it back on.)*
+
 At the closest view, one texel covers several pixels and the data looks soft.
 Small, animated detail is added from **noise**, generated on the fly (no
 texture). The building blocks are in `shaders/noise.gdshaderinc`:
@@ -715,6 +719,59 @@ fonts stay sharp at every size, and how contour lines are drawn on terrain.
 
 ---
 
+### B13. A picture for the eye: three channels, a tone curve, detail at every scale
+
+The Explore composite is not one image through one palette any more. Three
+things make it look like the Sun and not like cooling lava:
+
+**Three temperatures.** The snapshot has three EUV images, each showing gas
+at a different temperature: 304 Å (~50 000 K, the chromosphere), 171 Å
+(~600 000 K, loops) and 193 Å (~1.5 million K, the corona). `channels()`
+reads all three, `combine()` mixes them (`comp_weights`, mostly 171 Å: at
+2048 pixels around, 304 Å is mainly a grainy network that reads as noise),
+and 193 Å also sets a **colour temperature**: `heat` tints coronal holes and
+the quiet Sun redder, active regions towards white-gold.
+
+**A tone curve.** The display ranges come from the science colour tables,
+where the quiet Sun sits at a quarter of the scale: deep red, a dark,
+crumbly look. The Sun is a light source, so Explore lifts the middle with a
+gamma, `t = pow(t, 0.62)`: the quiet Sun glows orange and only coronal holes
+and filaments stay dark. This is what a photographer's "curves" do.
+
+**Detail at every scale** (multi-scale Gaussian normalisation, Morgan &
+Druckmüller 2014, the processing behind many published SDO pictures):
+
+```glsl
+for (int k = 3; k <= 6; k++) {
+	float around = combine(channels(uv, g, lod0 + float(k), 1));   // the surroundings, 2^k pixels wide
+	d += w * atan(5.0 * (t_show - around)) * 0.6366;               // compressed difference
+}
+t_show = clamp(t_show + detail_gain * 0.22 * d, 0.0, 1.0);
+```
+
+Each mipmap is the image blurred to twice the width of the last, so
+`level - mipmap k` is the structure of size ~2^k pixels (a *band-pass*).
+`atan` compresses large differences so nothing clips, and adding the bands
+back makes loops and filaments stand out without changing the large-scale
+brightness. The two finest bands are skipped: on a map of this resolution
+they are mostly grain.
+
+**Sharper close up.** Where a texel is bigger than a pixel, the channels are
+read with `catmull_rom()`: bicubic (Catmull–Rom) filtering with nine
+bilinear reads (the hardware's linear filter does part of the weighting).
+Bilinear filtering makes texels into soft blobs; bicubic keeps edges crisp
+without the blocks of nearest-neighbour sampling.
+
+**Relief and depth follow shape, not grain.** Bump mapping every texel made
+the plasma look like crumbly rock: a glowing gas has domes and valleys, not
+pebbles. The relief and the parallax depth read the height field
+`shape_lod` = 2.5 mipmap levels coarser than the picture.
+
+*Elsewhere:* multi-channel false-colour composites are how Hubble and JWST
+pictures are made; local contrast enhancement is the "clarity" slider of
+photo editors and the core of HDR photography; Catmull–Rom is the standard
+bicubic of image resizing and video upscaling.
+
 ## Part C. Around the Sun: its layers, the sky and the planets
 
 ### C1. The glowing atmosphere: a volume ray march (`sun_atmosphere.gdshader`)
@@ -768,8 +825,36 @@ medical CT and MRI scans are rendered (direct volume rendering, "emission-
 absorption" model; here only emission). Exponential atmospheres are the
 basis of every sky and planet-atmosphere model.
 
+**Prominences: light *and* shadow.** Filaments, the long dark threads on the
+disc, are clouds of cool, dense gas held up in the hot corona by the magnetic
+field. Seen at the limb against dark space, the same clouds glow red in
+304 Å. They form above **polarity inversion lines**, where the surface field
+changes sign between regions of opposite polarity. `prominence_mask()` finds
+them in the magnetogram: smoothed (a coarse mipmap), the field's zero line is
+where `|B| / |∇B|` (the distance to it, in texels) is small, and only where
+the field changes steeply across it. On that line the shader stands a thin
+vertical sheet of threaded gas (noise of the position on the surface, so the
+threads are vertical) whose height varies along it.
+
+The sheet both glows and **absorbs**:
+
+```glsl
+acc_p += trans * prom_color * pd * dt;     // its own light, dimmed by what is in front
+trans *= exp(-prom_absorb * pd * dt);      // Beer-Lambert: light from behind is blocked
+…
+ALBEDO = acc * intensity + acc_p * prom_gain;
+ALPHA = 1.0 - trans;                       // with blend_premul_alpha
+```
+
+With `render_mode blend_premul_alpha` the GPU computes `ALBEDO + (1 − ALPHA)
+· background`: the light is added, the background dimmed by the
+transmittance. On the disc the bright surface behind is dimmed more than the
+sheet's own light adds: a dark filament. Off the limb there is only dark sky
+behind: a bright red prominence. One model, both appearances, as in reality.
+
 > **Try it.** Set `height_high` to `0.25`: active regions grow tall glowing
-> domes. Set `threshold` to `0.6`: only the active regions glow.
+> domes. Set `threshold` to `0.6`: only the active regions glow. Set
+> `prom_height` to `0.3` for giant prominences.
 
 ### C2. Chromosphere: a glow that exists only at the edge
 
@@ -788,73 +873,54 @@ soft edge.
 *Elsewhere:* atmosphere glows around planets in space games, energy shields,
 ghost and hologram effects.
 
-### C3. The corona: integrating along a ray, analytically (`corona.gdshader`)
+### C3. The corona: a volume of electrons (`corona.gdshader`)
 
-The corona is drawn on the **inside** of a big sphere (radius 4.6, `cull_front`:
-only the triangles facing inward are drawn; the camera is inside it). For each
-of its pixels, the shader thinks of the **view ray** through that pixel:
-
-```glsl
-vec3 eye_world = (INV_VIEW_MATRIX * vec4(EYE_OFFSET, 1.0)).xyz;   // the eye being drawn (E6)
-vec3 cam = (inverse(MODEL_MATRIX) * vec4(eye_world, 1.0)).xyz;   // that eye, Sun's frame
-vec3 d = normalize(model_pos - cam);                 // ray direction
-float tc = -dot(cam, d);                             // distance along the ray to the closest point
-vec3 c = cam + d * max(tc, 0.0);                     // closest point to the Sun's centre
-float b = length(c);                                 // its distance: the "impact parameter"
-```
-
-`tc` comes from minimising |cam + t·d|²: the derivative 2 d·(cam + t·d) = 0
-gives t = −cam·d. `max(tc, 0)`: if the closest point is behind the camera, the
-camera itself is the closest point that matters.
-
-The corona is optically thin gas: what you see along a ray is the **sum** of
-light from every point on it, and that sum depends mostly on how close the ray
-passes to the Sun. Instead of marching along the ray and summing (expensive),
-the shader uses a formula for the result as a function of `b`:
+What an eclipse shows is sunlight scattered by free electrons around the
+Sun (the K-corona). Like the EUV atmosphere (C1) it is optically thin, so
+the shader marches along each view ray, from the eye being drawn, through a
+shell from the surface to 4.5 R☉ (stopping at the Sun), and adds up
 
 ```glsl
-float h = b - 1.0;                           // height above the surface
-float inner = exp(-h / 0.09);                // steep inner part
-float outer = pow(b, -4.0);                  // slow outer part
-```
-
-Then it adds **structure** from the data: looked up at the direction of the
-closest point, brighter above closed magnetic field, along the current sheet
-further out, and fine radial rays from noise:
-
-```glsl
-for (int i = 0; i < 6; i++) {                // 6 taps in a small ring around the direction
-	vec3 d_i = normalize(dir + 0.06 * (cos(ang_i) * ta + sin(ang_i) * tb));
-	open_v += abs(texture(open_tex, lonlat_uv(d_i)).r) / 6.0;
+float emissivity(float r) {            // electrons (Baumbach 1937) × sunlight reaching them (1/r²)
+	return (0.036 * pow(r, -1.5) + 1.55 * pow(r, -6.0) + 2.99 * pow(r, -16.0)) / (r * r);
 }
+…
+float dens = pow(emissivity(r), compress) / norm * structure;
 ```
 
-Averaging several lookups around a point is a **blur by sampling**: the
-open-field map is only 1° per pixel, and this makes its edges soft without
-preparing a blurred texture.
+- **Baumbach's formula** is the classic fit to the electron density measured
+  at eclipses. Times the sunlight that reaches the electrons (falling as
+  1/r²), it drops a millionfold from the surface to 4 R☉; `pow(…, 0.72)`
+  compresses that for the screen, the way eclipse photographers use radial
+  filters to show the outer corona at all.
+- **`structure`** comes from the PFSS model. Close to the Sun, *closed* field
+  holds dense plasma: the open-field map read from ever coarser mipmaps with
+  height and thresholded ever higher makes closed regions narrow upwards into
+  the cusp of a **helmet streamer**. Higher up the plasma gathers into thin
+  **stalks** along the current sheet (where Br on the source surface is near
+  zero), narrowing outwards. Open field, the **coronal holes**, stays dark.
+- **Striations and plumes**: a seamless noise texture in (longitude,
+  latitude), so a function of direction only, constant along every radius:
+  fine streaks pointing away from the Sun. Its mip level comes from the
+  pixel's footprint, so the fibres never get finer than a pixel.
+- Steps grow with height (`dt ∝ r − 1`): the light is concentrated low down.
+  Rays passing too far from the Sun to pick up light are discarded before
+  the loop (`b_min`, the closest approach), which matters because in VR you
+  stand inside this shell and it covers every pixel.
 
-The rays are noise of the 3-D direction `dir` of the closest point,
-`gnoise(dir * 22.0 + …)`: along a radius `dir` stays the same, so the noise
-makes streaks pointing away from the Sun. Being a function of a direction in
-the Sun's frame (not of the angle on the screen), the streaks are the same
-for both eyes and stay put when the head turns.
+The colour goes from warm gold near the Sun (where it blends into the EUV
+glow) to pearly white further out. The shell is drawn from the inside
+(`cull_front`); where the ray hits the Sun the surface hides the shell's
+back through the depth test, so the corona does not haze over the disc.
 
-In VR the ray must start at the eye being drawn: with the centre of the head
-for both eyes, both find the same closest point for the same pixel of the
-shell, and the glow looks painted on the shell's far wall, 1.8 m behind the
-Sun.
+*Elsewhere:* the same emission-only ray march renders nebulae and galaxies
+in astronomy visualisation and the glow of explosions in film; height- and
+direction-dependent density fields are how games build atmospheres and
+volumetric clouds.
 
-Where the ray passes behind the Sun, the surface (drawn first, writing depth)
-hides the corona pixels through the **depth test**: no code needed.
-
-*Elsewhere:* analytic integration along view rays is how fast **atmospheric
-scattering**, **height fog** and **light shafts** are done in games; the
-impact-parameter idea is the same as in sky models (Preetham, Hosek) and
-volumetric light cones. Multi-tap sampling is how blur, depth of field and
-soft shadows (PCF) are done in shaders.
-
-> **Try it.** Set `float outer = pow(b, -4.0);` to `pow(b, -2.0)`: the corona
-> reaches much further, like a very long eclipse exposure.
+> **Try it.** Set `compress` to `0.5`: the outer corona reaches much further,
+> like a long eclipse exposure. Set `ray_strength` to `0`: a smooth corona
+> with only the large structures.
 
 ### C4. The current sheet: a mesh built on the CPU, shaded as a thin glowing layer
 
@@ -1418,6 +1484,31 @@ organs from CT scans, metaballs, terrain in voxel games, fluid surfaces.
 
 ---
 
+### D7. Moving plasma: particles that follow the field (`plasma_flow.gd`, `plasma_flow.gdshader`)
+
+Plasma can only slide along the magnetic field, so the moving particles ride
+the snapshot's own field lines. `plasma_flow.gd` resamples lines to 64 evenly
+spaced points each and stores them as the rows of a float texture (`paths`):
+
+- **solar wind**: open lines from the surface outwards, continued radially
+  beyond the source surface to 5 R☉; the particles speed up as they go, like
+  the real wind;
+- **coronal rain**: the brightest closed loops (171 Å at the footpoints);
+  blobs start at the loop's top and slide down either leg, faster and
+  faster, glowing red like cool condensed plasma.
+
+The particles run on the GPU (`GPUParticles3D` with a `shader_type particles`
+shader): `start()` picks a path from a hash of the particle's number,
+`process()` moves it along (`CUSTOM.y` is its position along the path) and
+reads its position with two `texelFetch` and a `mix`. The CPU only builds the
+texture once per snapshot. They are drawn as soft dots (`plasma_dot.gdshader`)
+never smaller than ~1.6 pixels (smaller would flicker in VR), dimmed by the
+same factor they are enlarged, so they keep their brightness.
+
+*Elsewhere:* GPU particles driven by a texture of paths or a vector field
+are how games draw sparks, smoke and magic effects and how flow
+visualisation shows wind and ocean currents.
+
 ## Part E. The frame around everything
 
 ### E1. Transforms, animation and picking (`sun_system.gd`)
@@ -1485,8 +1576,9 @@ blend_add:  colour = source + destination                   → order doesn't ma
 
 Where the order between transparent layers must be fixed, `render_priority`
 overrides the sorting (higher = drawn later): stars −2, corona −1,
-atmosphere 0, chromosphere and source surface 1, field lines and label boxes
-2, label text 3–4.
+atmosphere 0 (premultiplied alpha: it also darkens, C1), chromosphere and
+source surface 1, field lines, plasma particles and label boxes 2, label
+text 3–4.
 
 A real bug from this project: thin field lines drawn in the **opaque** pass
 came out dashed, because the depth pre-pass and the line's own depth test
@@ -1501,26 +1593,32 @@ it so much.
 ### E3. Post-processing: glow and tone mapping (`main.gd → _apply_environment`)
 
 ```gdscript
-environment.glow_enabled = explore and pic.value("glow") > 0.0
-environment.glow_hdr_threshold = 1.0                   # only pixels brighter than "white" glow
-environment.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
+environment.glow_blend_mode = Environment.GLOW_BLEND_MODE_MIX
+environment.glow_mix = 0.14 * pic.value("glow")       # how much of the blur is mixed in
+environment.glow_hdr_threshold = 0.8
 for i in 7:
-	environment.set_glow_level(i, [0.0, 0.6, 1.0, 1.0, 0.8, 0.6 if powerful else 0.0, 0.0][i])
-environment.tonemap_mode = Environment.TONE_MAPPER_ACES if explore else Environment.TONE_MAPPER_LINEAR
-environment.tonemap_exposure = pic.value("brightness")
+	environment.set_glow_level(i, [0.0, 0.25, 0.55, 0.9, 1.0, 0.8, 0.5][i])
+environment.tonemap_mode = Environment.TONE_MAPPER_AGX if explore else Environment.TONE_MAPPER_LINEAR
+environment.tonemap_agx_contrast = 1.65
+environment.adjustment_saturation = pic.value("saturation") * 1.5
 ```
 
 After all objects are drawn, Godot processes the whole HDR image:
 
 - **Glow (bloom)**: take the pixels above the threshold, make smaller and
   smaller blurred copies (each level half the resolution: a **mip pyramid**),
-  weight the levels (`set_glow_level`: which sizes of halo), and blend them
-  back over the image. Big blurs are cheap at low resolution. Because the
-  threshold is 1.0, only what the shaders deliberately pushed above 1 (active
-  regions, field-line cores, the rim) glows.
-- **Tone mapping**: ACES is a film-like S-curve that compresses highlights and
-  lets very bright colours turn white; *Linear* just clips at 1, which keeps
-  the colour tables exact for Science style.
+  weight the levels (`set_glow_level`: which sizes of halo, here mostly
+  wide), and *mix* a little of the result into the image. Mixing (rather
+  than adding a halo on top) conserves energy, like the light scattered in
+  an eye or a lens: bright things spread a wide soft glow, the picture does
+  not just get brighter.
+- **Tone mapping**: AgX (Troy Sobotka's display transform, now Blender's
+  default) compresses highlights by moving very bright colours smoothly
+  towards white along the way a film would, so an orange that gets brighter
+  stays orange for longer. ACES, used before, turned the brightest active
+  regions into white blobs. AgX desaturates more, so Explore gives some
+  saturation back. *Linear* just clips at 1, which keeps the colour tables
+  exact for Science style.
 - **Exposure** multiplies everything before tone mapping (the *Brightness*
   slider), like a camera's exposure.
 

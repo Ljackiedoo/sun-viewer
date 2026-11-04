@@ -12,7 +12,8 @@ extends Node3D
 ##       ├ SourceSurface    sphere of radius rss (source_surface.gdshader)
 ##       ├ CurrentSheet     Br = 0 surface beyond rss (current_sheet.gdshader)
 ##       ├ FieldLines, FieldLinesPrev   ribbon meshes (field_ribbon.gdshader), cross-faded
-##       └ SeedLines        lines traced live from points the user picked
+##       ├ SeedLines        lines traced live from points the user picked
+##       └ PlasmaFlow       solar wind and coronal rain as particles (plasma_flow.gd)
 ##   ├ EarthMarker      arrow towards Earth
 ##   ├ Celestial        ICRS axes (celestial.gd): planets, orbits, names in the sky;
 ##   │                  the sky shader uses the same rotation (sky_basis())
@@ -55,6 +56,7 @@ const PictureSettings := preload("res://scripts/render/picture_settings.gd")
 const Regions := preload("res://scripts/render/regions.gd")
 const Ephemeris := preload("res://scripts/render/ephemeris.gd")
 const Celestial := preload("res://scripts/render/celestial.gd")
+const PlasmaFlow := preload("res://scripts/render/plasma_flow.gd")
 ## Carrington (x, y, z) -> Godot axes: solar north (Carrington z) up.
 const CARRINGTON_AXES := Basis(Vector3(1, 0, 0), Vector3(0, 0, -1), Vector3(0, 1, 0))
 const DEPTH_SCALE := 0.03                   ## R_sun: parallax depth of the darkest lanes at picture depth 1
@@ -102,6 +104,7 @@ var current_sheet_prev: MeshInstance3D
 var field_lines: MeshInstance3D
 var field_lines_prev: MeshInstance3D
 var seed_lines: MeshInstance3D
+var plasma: Node3D                        ## PlasmaFlow: solar wind and coronal rain
 var rotation_axis: MeshInstance3D
 var earth_marker: Node3D
 var celestial: Node3D                     ## Celestial (celestial.gd)
@@ -177,6 +180,9 @@ func _ready() -> void:
 	_corona_mat = ShaderMaterial.new()
 	_corona_mat.shader = CORONA_SHADER
 	_corona_mat.render_priority = -1
+	_corona_mat.set_shader_parameter("fibre_tex", _fibre_noise())
+	_atmo_mat.set_shader_parameter("fibre_tex", _fibre_noise())
+	_corona_mat.set_shader_parameter("reach", CORONA_RADIUS - 0.1)
 	corona = _mesh_instance("Corona", _sphere(CORONA_RADIUS, 64, 32), _corona_mat)
 
 	_source_mat = ShaderMaterial.new()
@@ -201,6 +207,8 @@ func _ready() -> void:
 	field_lines = _mesh_instance("FieldLines", null, _ribbon_mat)
 	field_lines_prev = _mesh_instance("FieldLinesPrev", null, _ribbon_prev_mat)
 	seed_lines = _mesh_instance("SeedLines", null, _seed_mat)
+	plasma = PlasmaFlow.new()
+	carrington.add_child(plasma)
 
 	_line_mat = StandardMaterial3D.new()
 	_line_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -257,6 +265,7 @@ func show_snapshot(s: Snapshot) -> void:
 	_apply_corona(s)
 	rebuild_field_lines(animate_change)
 	_retrace_seeds()
+	_update_plasma(s)
 	info_label.text = s.label()
 	_update_regions()
 	snapshot_shown.emit(s)
@@ -306,6 +315,7 @@ func show_blend(a: Snapshot, b: Snapshot, f: float) -> void:
 		current_sheet_prev.mesh = ca.get("sheet")
 		current_sheet.mesh = cb.get("sheet")
 		_retrace_seeds()
+		_update_plasma(b)
 		info_label.text = b.label()
 		_update_regions()
 		snapshot_shown.emit(b)
@@ -328,7 +338,7 @@ func show_blend(a: Snapshot, b: Snapshot, f: float) -> void:
 func display_layers() -> Array:
 	var out := ["open_field", "br_source_surface"]
 	if surface_layer == COMPOSITE:
-		out.append_array(["euv_304", "euv_171"])
+		out.append_array(["euv_304", "euv_171", "euv_193"])
 	else:
 		out.append(surface_layer)
 	return out
@@ -384,7 +394,14 @@ func _apply_surface_layer(keep_transition := true, from: Snapshot = null) -> voi
 		m.set_shader_parameter("comp_tex", snapshot.texture("euv_171"))
 		m.set_shader_parameter("comp_range", Vector2(r2[0], r2[1]))
 		m.set_shader_parameter("colormap", _warm_palette())
+		var hot := snapshot.has_layer("euv_193")
+		m.set_shader_parameter("use_hot", hot)
+		if hot:
+			var r3: Array = snapshot.layer_meta("euv_193")["display_range"]
+			m.set_shader_parameter("hot_tex", snapshot.texture("euv_193"))
+			m.set_shader_parameter("hot_range", Vector2(r3[0], r3[1]))
 	else:
+		m.set_shader_parameter("use_hot", false)
 		m.set_shader_parameter("colormap", Colormap.texture(meta["colormap"]))
 	# Previous snapshot for the cross-fade (same layer).
 	var prev: Snapshot = null
@@ -395,6 +412,9 @@ func _apply_surface_layer(keep_transition := true, from: Snapshot = null) -> voi
 	m.set_shader_parameter("data_prev", prev.texture(layer) if prev != null else snapshot.texture(layer))
 	if composite:
 		m.set_shader_parameter("comp_prev", prev.texture("euv_171") if prev != null else snapshot.texture("euv_171"))
+		if snapshot.has_layer("euv_193"):
+			var hp: Snapshot = prev if prev != null and prev.has_layer("euv_193") else snapshot
+			m.set_shader_parameter("hot_prev", hp.texture("euv_193"))
 	if prev == null:
 		_set_blend(1.0)
 	elif _playing_pair.is_empty():
@@ -409,6 +429,9 @@ func _apply_surface_layer(keep_transition := true, from: Snapshot = null) -> voi
 	_atmo_mat.set_shader_parameter("scale_mode", 0 if ameta.get("scale") == "log" else 2)
 	_atmo_mat.set_shader_parameter("palette", _warm_palette() if composite else Colormap.texture(meta["colormap"]))
 	_atmo_mat.set_shader_parameter("palette_span", Vector2(0.55, 0.42) if composite else Vector2(0.45, 0.5))
+	# Prominences stand on the polarity inversion lines of the magnetogram.
+	if snapshot.has_layer("br_surface"):
+		_atmo_mat.set_shader_parameter("br_tex", snapshot.texture("br_surface"))
 	# Overlays are read from disk only when switched on.
 	_euv_layer = meta.get("kind") == "euv"
 	_apply_depth()
@@ -432,6 +455,7 @@ func _apply_corona(s: Snapshot) -> void:
 	if s == null:
 		return
 	_corona_source = s
+	_corona_mat.set_shader_parameter("rss", s.source_surface_radius())
 	if s.has_layer("open_field"):
 		_corona_mat.set_shader_parameter("open_tex", s.texture("open_field"))
 	if s.has_layer("br_source_surface"):
@@ -470,17 +494,20 @@ func _apply_style() -> void:
 	var powerful := quality == Quality.POWERFUL
 	var m := _surface_mat
 	m.set_shader_parameter("explore", explore)
-	m.set_shader_parameter("relief", (0.6 if powerful else 0.0) * picture.value("relief"))
+	m.set_shader_parameter("relief", (0.35 if powerful else 0.0) * picture.value("relief"))
 	m.set_shader_parameter("contrast", picture.value("contrast"))
 	m.set_shader_parameter("highlight_detail", picture.value("highlight_detail"))
-	m.set_shader_parameter("shimmer", 0.07 if powerful else 0.0)
+	# The procedural "boiling" detail is off: real structure, brought out by
+	# the detail enhancement, looks better than invented granulation.
+	m.set_shader_parameter("shimmer", 0.0)
+	m.set_shader_parameter("detail_gain", picture.value("detail") if explore else 0.0)
 	m.set_shader_parameter("boil_speed", 0.08 if animate else 0.0)
 	_chromo_mat.set_shader_parameter("animate", animate)
 	var glow := picture.value("corona")
 	_chromo_mat.set_shader_parameter("intensity", 1.6 * glow)
 	_corona_mat.set_shader_parameter("intensity", glow)
-	_corona_mat.set_shader_parameter("ray_drift", 0.01 if animate else 0.0)
 	_corona_mat.set_shader_parameter("fine_rays", powerful)
+	_corona_mat.set_shader_parameter("max_steps", 72 if powerful else 24)
 	_apply_depth()
 	m.set_shader_parameter("hdr_gain", picture.value("highlights"))
 	m.set_shader_parameter("rim_strength", 1.4 if explore else 0.0)
@@ -491,11 +518,13 @@ func _apply_style() -> void:
 		mat.set_shader_parameter("animate", animate)
 		mat.set_shader_parameter("intensity", 0.25 if explore else 0.2)
 	info_label.visible = not explore     # the panel shows the date in Explore
+	_plasma_wanted = explore and animate and powerful
+	_sync_plasma()
 	for mat in [_ribbon_mat, _ribbon_prev_mat, _seed_mat]:
-		mat.set_shader_parameter("width", 0.011 if explore else 0.0035)
-		mat.set_shader_parameter("core_sharpness", 16.0 if explore else 4.0)
-		mat.set_shader_parameter("min_pixel_width", 1.2 if explore else 1.8)
-		mat.set_shader_parameter("intensity", (0.6 if explore else 1.0) * picture.value("lines"))
+		mat.set_shader_parameter("width", 0.0075 if explore else 0.0035)
+		mat.set_shader_parameter("core_sharpness", 12.0 if explore else 4.0)
+		mat.set_shader_parameter("min_pixel_width", 1.1 if explore else 1.8)
+		mat.set_shader_parameter("intensity", (0.75 if explore else 1.0) * picture.value("lines"))
 		mat.set_shader_parameter("pulse_strength", 1.2 if (explore and animate) else 0.0)
 	_seed_mat.set_shader_parameter("intensity", (1.6 if explore else 1.2) * picture.value("lines"))
 
@@ -513,7 +542,10 @@ func _apply_depth() -> void:
 	var strength := picture.value("clouds")
 	atmosphere.visible = on and show_clouds and strength > 0.0
 	_atmo_mat.set_shader_parameter("intensity", ATMOSPHERE_INTENSITY * strength / 0.7)
-	_atmo_mat.set_shader_parameter("max_steps", 40 if powerful else 12)
+	_atmo_mat.set_shader_parameter("max_steps", 80 if powerful else 12)
+	var prom := picture.value("prominences")
+	_atmo_mat.set_shader_parameter("prominences", powerful and prom > 0.0 and snapshot != null and snapshot.has_layer("br_surface"))
+	_atmo_mat.set_shader_parameter("prom_gain", 16.0 * prom)
 	_atmo_mat.set_shader_parameter("swirl", 0.25 if powerful else 0.0)
 	_atmo_mat.set_shader_parameter("drift", 0.015 if animate else 0.0)
 	chromosphere.visible = style == Style.EXPLORE and picture.value("corona") > 0.0 and not atmosphere.visible
@@ -753,8 +785,11 @@ func _build_task(s: Snapshot, done: Callable) -> Callable:
 	var rss := s.source_surface_radius()
 	var key := _options_key()
 	var id := s.id
+	var euv: Image = s.images.get("euv_171")
+	var er: Array = s.layer_meta("euv_171").get("display_range", [10.0, 3000.0]) if euv != null else [10.0, 3000.0]
+	var euv_range := Vector2(er[0], er[1])
 	return func() -> void:
-		var ribbons := RibbonMesh.build_arrays(lines, opt, grid)
+		var ribbons := RibbonMesh.build_arrays(lines, opt, grid, Color(0, 0, 0, 0), euv, euv_range)
 		var sheet := CurrentSheetMesh.build_arrays(br_ss, rss, SHEET_OUTER_RADIUS)
 		_on_arrays_built.call_deferred(id, key, ribbons, sheet, done)
 
@@ -789,6 +824,7 @@ func _options_key() -> String:
 
 
 func _process(delta: float) -> void:
+	_sync_plasma()
 	# Worker tasks must be waited on once finished to release them.
 	for i in range(_line_tasks.size() - 1, -1, -1):
 		if WorkerThreadPool.is_task_completed(_line_tasks[i]):
@@ -906,6 +942,29 @@ func _seed_color() -> Color:
 
 # ------------------------------------------------------------------ helpers
 
+## Paths for the moving plasma, from the lines of `s` (only while it is shown).
+func _update_plasma(s: Snapshot) -> void:
+	if s == null or not plasma.visible or s.lines == null:
+		return
+	_plasma_source = s
+	var euv: Image = s.images.get("euv_171")
+	var er: Array = s.layer_meta("euv_171").get("display_range", [10.0, 3000.0]) if euv != null else [10.0, 3000.0]
+	plasma.set_lines(s.lines, s.source_surface_radius(), euv, Vector2(er[0], er[1]))
+
+var _plasma_source: Snapshot
+var _plasma_wanted := false
+
+
+## The plasma flows along the field lines: shown with them (checked every
+## frame, as the panel switches the lines directly).
+func _sync_plasma() -> void:
+	var on := _plasma_wanted and field_lines.visible
+	if on != plasma.visible:
+		plasma.visible = on
+	if on and snapshot != null and _plasma_source != snapshot and _playing_pair.is_empty():
+		_update_plasma(snapshot)
+
+
 ## The colour scale a surface layer is shown with (for legends and swatches).
 func palette_texture(key: String) -> Texture2D:
 	if key == COMPOSITE:
@@ -929,6 +988,30 @@ func _warm_palette() -> Texture2D:
 	return _warm
 
 var _warm: GradientTexture1D
+
+
+## Seamless noise in (longitude, latitude) for the corona's fine radial
+## structure: a function of direction only, so it draws streaks along radii.
+func _fibre_noise() -> NoiseTexture2D:
+	if _fibre != null:
+		return _fibre
+	var n := FastNoiseLite.new()
+	n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	n.frequency = 0.012
+	n.fractal_type = FastNoiseLite.FRACTAL_FBM
+	n.fractal_octaves = 4
+	n.seed = 7
+	var tex := NoiseTexture2D.new()
+	tex.width = 1024
+	tex.height = 512
+	tex.seamless = true
+	tex.normalize = true
+	tex.generate_mipmaps = true
+	tex.noise = n
+	_fibre = tex
+	return tex
+
+var _fibre: NoiseTexture2D
 
 
 func _new_ribbon_material() -> ShaderMaterial:

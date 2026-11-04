@@ -16,7 +16,9 @@ const RANGES := {
 	"glow": [1.0, 0.0, 2.0],             # bloom, as a factor on the quality's default
 	"saturation": [1.0, 0.0, 1.6],       # colour strength
 	"relief": [1.0, 0.0, 2.0],           # surface relief, factor (Powerful only)
+	"detail": [0.25, 0.0, 2.5],           # multi-scale detail enhancement of the surface (Explore)
 	"depth": [1.0, 0.0, 2.5],            # parallax depth, factor (Powerful only)
+	"prominences": [1.0, 0.0, 2.5],      # glow of the prominences (Powerful)
 	"clouds": [0.7, 0.0, 1.4],           # glowing atmosphere above the surface (key kept from the former cloud layer)
 	"lines": [1.0, 0.0, 2.0],            # field-line brightness, factor (both styles)
 	"corona": [1.0, 0.0, 2.0],           # corona and chromosphere glow around the Sun, factor

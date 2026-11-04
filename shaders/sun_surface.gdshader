@@ -37,7 +37,19 @@ uniform int scale_mode = 0;               // 0 log, 1 linear symmetric [-a, a], 
 uniform vec2 display_range = vec2(10.0, 3000.0);
 uniform vec2 comp_range = vec2(10.0, 3000.0);
 uniform bool use_composite = false;
-uniform float comp_weight = 0.45;
+uniform float comp_weight = 0.55;
+// Third channel of the composite (193 A, ~1.5 million K): sets the colour
+// temperature, from deep red over coronal holes to white-gold over active regions.
+uniform sampler2D hot_tex : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D hot_prev : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform vec2 hot_range = vec2(10.0, 3000.0);
+uniform bool use_hot = false;
+uniform float heat_tint = 0.8;            // 0 = one palette for everything
+// With all three channels: how much each makes the picture (304, 171, 193 A).
+// 171 A carries the loops; 193 A the smooth corona and the dark coronal
+// holes; 304 A, at this resolution mostly a grainy network, only a little.
+uniform vec3 comp_weights = vec3(0.15, 0.6, 0.25);
+uniform float explore_gamma = 0.62;       // < 1 lifts the middle of the scale
 
 uniform sampler2D colormap : source_color, filter_linear, repeat_disable;
 uniform sampler2D age_colormap : source_color, filter_linear, repeat_disable;
@@ -59,6 +71,15 @@ uniform vec3 light_world = vec3(-0.35, 1.0, 0.3);
 uniform float limb_brightening = 0.6;
 uniform vec3 rim_color : source_color = vec3(1.0, 0.55, 0.2);
 uniform float rim_strength = 1.4;
+// Multi-scale detail enhancement (after Morgan & Druckmueller 2014, "MGN",
+// the processing behind many published SDO pictures): at each of several
+// scales, the difference between a pixel and its surroundings, compressed
+// with atan and added back. Fine loops, filaments and network stand out
+// without the large-scale brightness being changed. 0 = off.
+uniform float detail_gain = 0.0;
+// Sharper sampling close up: bicubic (Catmull-Rom) where a texel covers
+// more than a pixel, instead of the bilinear blur.
+uniform bool sharp = true;
 uniform float shimmer = 0.0;              // plasma detail amplitude: 0 = off
 uniform float detail_scale = 40.0;        // plasma cells per radian (granulation-like scale)
 uniform float detail_relief = 0.8;        // how strongly the plasma detail bumps the surface
@@ -68,7 +89,11 @@ uniform float boil_speed = 0.08;
 // slide behind higher ones as the view changes (real stereo depth in VR).
 uniform int depth_steps = 0;              // 0 = off
 uniform float depth_scale = 0.02;         // depth of the darkest lanes, in R_sun
-uniform float depth_darkening = 0.5;      // deep regions are shaded darker
+uniform float depth_darkening = 0.25;     // deep regions are shaded darker
+// Relief and depth follow broad shapes only (mip levels this much coarser
+// than the picture): a glowing gas has domes and valleys, not the crumbly
+// grain of rock that per-texel bumps give it.
+uniform float shape_lod = 2.5;
 
 // --- overlays ----------------------------------------------------------------
 uniform bool show_age = false;
@@ -107,24 +132,99 @@ float scale_top(float t) {
 	return t < k ? t : k + (1.0 - k) * (1.0 - exp(-(t - k) / (1.0 - k)));
 }
 
-// Value in 0..1 at uv (NaN-aware), cross-faded between snapshots. `g` holds
-// the uv derivatives (dx, dy) that pick the mipmap level.
-float level(vec2 uv, vec4 g) {
-	float a = textureGrad(data_tex, uv, g.xy, g.zw).r;
-	float b = textureGrad(data_prev, uv, g.xy, g.zw).r;
-	if (isnan(b) || blend >= 0.999) b = a;
-	if (isnan(a)) return -1.0;
-	float t = mix(map_value(b, display_range, scale_mode), map_value(a, display_range, scale_mode), blend);
+// Catmull-Rom (bicubic) filtering with 9 bilinear reads (the weights of
+// neighbouring taps folded into the hardware's linear filter). Sharper than
+// bilinear when a texel is bigger than a pixel, without the blockiness of
+// nearest-neighbour.
+float catmull_rom(sampler2D tex, vec2 uv) {
+	vec2 size = vec2(textureSize(tex, 0));
+	vec2 sp = uv * size;
+	vec2 t1 = floor(sp - 0.5) + 0.5;
+	vec2 f = sp - t1;
+	vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+	vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+	vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+	vec2 w3 = f * f * (-0.5 + 0.5 * f);
+	vec2 w12 = w1 + w2;
+	vec2 p0 = (t1 - 1.0) / size;
+	vec2 p3 = (t1 + 2.0) / size;
+	vec2 p12 = (t1 + w2 / w12) / size;
+	float r = 0.0;
+	r += textureLod(tex, vec2(p0.x, p0.y), 0.0).r * w0.x * w0.y;
+	r += textureLod(tex, vec2(p12.x, p0.y), 0.0).r * w12.x * w0.y;
+	r += textureLod(tex, vec2(p3.x, p0.y), 0.0).r * w3.x * w0.y;
+	r += textureLod(tex, vec2(p0.x, p12.y), 0.0).r * w0.x * w12.y;
+	r += textureLod(tex, vec2(p12.x, p12.y), 0.0).r * w12.x * w12.y;
+	r += textureLod(tex, vec2(p3.x, p12.y), 0.0).r * w3.x * w12.y;
+	r += textureLod(tex, vec2(p0.x, p3.y), 0.0).r * w0.x * w3.y;
+	r += textureLod(tex, vec2(p12.x, p3.y), 0.0).r * w12.x * w3.y;
+	r += textureLod(tex, vec2(p3.x, p3.y), 0.0).r * w3.x * w3.y;
+	return r;
+}
+
+// One texture read: `how` 0 = mip level from the derivatives `g`, 1 = the
+// given mip level `lod`, 2 = bicubic.
+float fetch(sampler2D tex, vec2 uv, vec4 g, float lod, int how) {
+	if (how == 0) {
+		return textureGrad(tex, uv, g.xy, g.zw).r;
+	} else if (how == 1) {
+		return textureLod(tex, uv, lod).r;
+	}
+	return catmull_rom(tex, uv);
+}
+
+// One channel, ~0..1 (NO_DATA where there is none; data darker than the
+// display range is slightly negative), cross-faded between snapshots.
+const float NO_DATA = -1000.0;
+float mapped(sampler2D cur, sampler2D prv, vec2 range, int mode, vec2 uv, vec4 g, float lod, int how) {
+	float a = fetch(cur, uv, g, lod, how);
+	if (isnan(a)) {
+		return NO_DATA;
+	}
+	float t = map_value(a, range, mode);
+	if (blend < 0.999) {
+		float b = fetch(prv, uv, g, lod, how);
+		if (!isnan(b)) {
+			t = mix(map_value(b, range, mode), t, blend);
+		}
+	}
+	return t;
+}
+
+// The channels at uv: x the layer (304 A in the composite), y 171 A, z 193 A
+// (NO_DATA where a channel is not used or has no data).
+vec3 channels(vec2 uv, vec4 g, float lod, int how) {
+	vec3 c = vec3(mapped(data_tex, data_prev, display_range, scale_mode, uv, g, lod, how), NO_DATA, NO_DATA);
 	if (use_composite) {
-		float c = textureGrad(comp_tex, uv, g.xy, g.zw).r;
-		float cp = textureGrad(comp_prev, uv, g.xy, g.zw).r;
-		if (isnan(cp) || blend >= 0.999) cp = c;
-		if (!isnan(c)) {
-			float tc = mix(map_value(cp, comp_range, 0), map_value(c, comp_range, 0), blend);
-			t = mix(t, tc, comp_weight);
+		c.y = mapped(comp_tex, comp_prev, comp_range, 0, uv, g, lod, how);
+		if (use_hot) {
+			c.z = mapped(hot_tex, hot_prev, hot_range, 0, uv, g, lod, how);
+		}
+	}
+	return c;
+}
+
+// The displayed level from the channels: the layer, or 304 and 171 A mixed.
+// -1 = no data (the callers' convention), else >= 0.
+float combine(vec3 c) {
+	if (c.x <= NO_DATA) {
+		return -1.0;
+	}
+	float t = c.x;
+	if (use_composite && c.y > NO_DATA) {
+		if (use_hot && c.z > NO_DATA) {
+			t = dot(c, comp_weights) / (comp_weights.x + comp_weights.y + comp_weights.z);
+		} else {
+			t = mix(t, c.y, comp_weight);
 		}
 	}
 	return scale_top(t);
+}
+
+// Value in 0..1 at uv (NaN-aware), cross-faded between snapshots. `g` holds
+// the uv derivatives (dx, dy) that pick the mipmap level.
+float level(vec2 uv, vec4 g) {
+	return combine(channels(uv, g, 0.0, 0));
 }
 
 vec2 lonlat_uv(vec3 p) {
@@ -196,7 +296,8 @@ void fragment() {
 		vec2 step_uv = full / n;
 		vec2 cur = uv;
 		float cur_d = 0.0;
-		float map_d = 1.0 - max(level(cur, g), 0.0);
+		vec4 gs = g * exp2(shape_lod);        // a coarser height field
+		float map_d = 1.0 - max(level(cur, gs), 0.0);
 		float prev_map = map_d;
 		float prev_d = 0.0;
 		for (int i = 0; i < 48; i++) {
@@ -207,7 +308,7 @@ void fragment() {
 			prev_d = cur_d;
 			cur += step_uv;
 			cur_d += 1.0 / n;
-			map_d = 1.0 - max(level(cur, g), 0.0);
+			map_d = 1.0 - max(level(cur, gs), 0.0);
 		}
 		// Refine between the last two samples.
 		float after = map_d - cur_d;
@@ -217,6 +318,41 @@ void fragment() {
 		uv = vec2(fract(uv.x), clamp(uv.y, 0.0, 1.0));
 		depth = mix(cur_d, prev_d, w);
 		t = level(uv, g);
+	}
+
+	// Explore: the picture's own level, sharper and with its fine structure
+	// brought out (the relief and depth above keep using the plain level).
+	float heat = 0.5;
+	float t_show = t;
+	if (explore && t >= 0.0) {
+		vec2 tsz = vec2(textureSize(data_tex, 0));
+		float texels = max(length(gdx * tsz), length(gdy * tsz));     // texels per pixel
+		vec3 ch = channels(uv, g, 0.0, (sharp && texels < 0.8) ? 2 : 0);
+		t_show = combine(ch);
+		if (detail_gain > 0.0 && t_show >= 0.0) {
+			// Multi-scale detail: compare with ever coarser mipmaps (each twice as
+			// wide), compress each difference with atan, add them up.
+			float lod0 = log2(max(texels, 1.0));
+			// The two finest scales are left alone (on a 2048-wide map they are
+			// mostly network grain); only loop- and filament-sized structure.
+			float d = 0.0;
+			for (int k = 3; k <= 6; k++) {
+				float around = combine(channels(uv, g, lod0 + float(k), 1));
+				float w = k <= 4 ? 0.4 : 0.3;
+				d += w * atan(5.0 * (t_show - around)) * 0.6366;   // 2/pi: -1..1
+			}
+			t_show = clamp(t_show + detail_gain * 0.22 * d, 0.0, 1.0);
+		}
+		if (use_hot && ch.z > NO_DATA) {
+			heat = smoothstep(0.15, 0.95, ch.z);
+		}
+		// Tone curve: the display ranges come from the science colour tables,
+		// where the quiet Sun sits at a quarter of the scale (deep red: a
+		// dark, cooling-lava look). The Sun is a light source: lift the middle
+		// with a gamma, so the quiet Sun glows orange and only coronal holes
+		// and filaments stay dark. Local contrast comes from the detail
+		// enhancement instead of from crushing the shadows.
+		t = pow(max(t_show, 0.0), explore_gamma);
 	}
 
 	vec3 col;
@@ -231,13 +367,15 @@ void fragment() {
 		// The data gradient is taken over at least one pixel's footprint (and one
 		// texel), so far away it is smooth instead of noisy.
 		vec2 tex_size = vec2(textureSize(data_tex, 0));
-		vec2 duv = max(1.0 / tex_size, 0.5 * vec2(max(abs(gdx.x), abs(gdy.x)), max(abs(gdx.y), abs(gdy.y))));
+		vec2 duv = max(1.0 / tex_size, 0.5 * vec2(max(abs(gdx.x), abs(gdy.x)), max(abs(gdx.y), abs(gdy.y))))
+				* exp2(shape_lod);
+		vec4 gs = g * exp2(shape_lod);
 		// Slope per radian (lon: one turn of uv.x is TAU, lat: uv.y spans PI).
 		vec2 k = relief * 0.0736 / (2.0 * duv * vec2(TAU, PI));
 		vec3 grad = vec3(0.0);
 		if (relief > 0.0) {                   // 4 more reads of 2-4 textures: skipped on Performance
-			float tx = level(uv + vec2(duv.x, 0.0), g) - level(uv - vec2(duv.x, 0.0), g);
-			float ty = level(uv - vec2(0.0, duv.y), g) - level(uv + vec2(0.0, duv.y), g);
+			float tx = level(uv + vec2(duv.x, 0.0), gs) - level(uv - vec2(duv.x, 0.0), gs);
+			float ty = level(uv - vec2(0.0, duv.y), gs) - level(uv + vec2(0.0, duv.y), gs);
 			grad = k.x * tx / max(cos(lat), 0.15) * e_lon + k.y * ty * e_lat;
 		}
 		float cells = 0.5;
@@ -262,6 +400,9 @@ void fragment() {
 		float s = clamp(t + shimmer * 4.0 * (cells - 0.5) * (0.3 + 0.7 * t), 0.0, 1.0);
 		// Stronger contrast than the data scale: deep lanes dark, bright areas glowing.
 		col = texture(colormap, vec2(clamp(mix(s, smoothstep(0.05, 0.97, s), contrast), 0.0, 1.0), 0.5)).rgb * shade;
+		// Colour temperature from the hot channel: coronal holes and quiet Sun
+		// redder, active regions towards white-gold.
+		col *= mix(vec3(1.0), mix(vec3(1.0, 0.62, 0.5), vec3(1.0, 1.05, 1.15), heat), heat_tint);
 		col *= 1.0 + hdr_gain * pow(s, 5.0);                       // active regions bloom
 		col *= 1.0 + limb_brightening * pow(1.0 - mu, 2.0);         // EUV limb brightening
 		if (highlight_detail > 0.0) {

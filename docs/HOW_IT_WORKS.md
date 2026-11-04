@@ -409,6 +409,7 @@ SunSystem              scale: metres per solar radius (0.3 m desktop, 0.5 m VR);
         ├── CurrentSheet(+Prev)   current_sheet.gdshader
         ├── FieldLines(+Prev)     ribbons, field_ribbon.gdshader
         ├── SeedLines        lines traced where the user clicked
+        ├── PlasmaFlow       solar wind and coronal rain, GPU particles along the lines (plasma_flow.gd)
         ├── Regions          region labels (regions.gd)
         └── RotationAxis     shown with the grid
 ├── EarthMarker        the arrow towards Earth
@@ -464,10 +465,11 @@ point.
 
 | Shader | Draws | Main ideas |
 |---|---|---|
-| `sun_surface` | the Sun's surface | data → colour scale; Explore: HDR boost of the brightest regions, a soft top of the colour scale so they keep detail, relief from the data's gradient (bump mapping, lit from a fixed direction in the room), animated plasma detail from noise, parallax depth (ray march into a height field, per eye), limb brightening; Science: the data through its colour table, nothing added. Mipmapped textures read with `textureGrad` |
-| `sun_atmosphere` | the hot gas above the surface | volume ray march through a shell r = 1…1.3: the 171 Å image as optically thin emission, exp(−h/H) with H growing with brightness; real stereo depth and a structured limb |
+| `sun_surface` | the Sun's surface | data → colour scale; Explore: three channels (304/171/193 Å) with a colour temperature, a tone curve, multi-scale detail enhancement, bicubic sampling close up, HDR boost of the brightest regions, a soft top of the colour scale so they keep detail, relief from the data's gradient (bump mapping, lit from a fixed direction in the room), animated plasma detail from noise, parallax depth (ray march into a height field, per eye), limb brightening; Science: the data through its colour table, nothing added. Mipmapped textures read with `textureGrad` |
+| `sun_atmosphere` | the hot gas above the surface, prominences | volume ray march through a shell r = 1…1.3: the 171 Å image as optically thin emission, exp(−h/H) with H growing with brightness; prominences as glowing and absorbing sheets on the magnetogram's polarity inversion lines (dark filaments on the disc, red at the limb) |
 | `chromosphere` | a soft glowing edge | only visible at grazing angles, flickering noise; used when the atmosphere is not shown |
-| `corona` | the glow around the Sun | for each view ray (from the eye being drawn): closest distance *b* to the Sun's centre, light falling off with *b*, brighter above closed field and along the current sheet |
+| `corona` | the white-light corona | volume ray march to 4.5 R☉: Baumbach electron density × sunlight, helmet streamers over closed field, stalks along the current sheet, dark coronal holes, radial striations |
+| `plasma_flow`, `plasma_dot` | solar wind, coronal rain | GPU particles that ride the snapshot's field lines (paths in a float texture); soft dots ≥ 1.6 px |
 | `field_ribbon` | field lines | ribbons turned towards the camera in the vertex shader; bright core + soft halo; additive blending; pulses along B |
 | `current_sheet` | the heliospheric current sheet | thin glowing layer, brighter seen edge-on |
 | `source_surface` | the source surface | Br at r = 2.5, red/blue |
@@ -718,7 +720,9 @@ match the colour tables exactly.
 - **AIA brightness** is corrected for exposure time, not for the instrument's
   slow degradation (use `aiapy` for quantitative comparisons across years).
 - **Explore style** adds decoration (palette, glow, relief, noise detail,
-  glowing atmosphere, corona rays). Science style shows only the data.
+  glowing atmosphere, prominences (placed on inversion lines, not observed
+  off the limb), the corona's shape (a model from PFSS, not images), the
+  moving plasma). Science style shows only the data.
 
 ---
 
