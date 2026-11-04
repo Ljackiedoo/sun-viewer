@@ -44,6 +44,6 @@ pipeline/build_script="res://python/build_snapshot.py"
 [xr]
 
 openxr/enabled=true
-openxr/startup_alert=false
 openxr/submit_depth_buffer=true
+openxr/startup_alert=false
 shaders/enabled=true

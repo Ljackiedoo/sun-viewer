@@ -80,6 +80,13 @@ uniform float detail_gain = 0.0;
 // Sharper sampling close up: bicubic (Catmull-Rom) where a texel covers
 // more than a pixel, instead of the bilinear blur.
 uniform bool sharp = true;
+// The surface boils: the picture is read through a slowly churning,
+// evolving turbulence (a few texels of displacement at two scales) and its
+// bright parts flicker. The structure stays the data's, but it never stands
+// still, the way gas at a million degrees does not. 0 = still.
+uniform float boil = 0.0;                 // displacement, in texels
+uniform float boil_rate = 0.25;           // how fast the turbulence evolves
+uniform float flicker = 0.0;              // brightness flicker of bright structure
 uniform float shimmer = 0.0;              // plasma detail amplitude: 0 = off
 uniform float detail_scale = 40.0;        // plasma cells per radian (granulation-like scale)
 uniform float detail_relief = 0.8;        // how strongly the plasma detail bumps the surface
@@ -103,6 +110,13 @@ uniform bool show_graticule = false;
 uniform float graticule_step_deg = 30.0;
 
 varying vec3 carrington_pos;
+
+
+// A NaN or infinity in one pixel would be smeared over the whole screen by
+// the bloom (some GPUs produce them where others do not): never output one.
+vec3 safe_color(vec3 c) {
+	return all(lessThan(abs(c), vec3(1e4))) ? c : vec3(0.0);
+}
 
 void vertex() {
 	carrington_pos = VERTEX;
@@ -327,7 +341,20 @@ void fragment() {
 	if (explore && t >= 0.0) {
 		vec2 tsz = vec2(textureSize(data_tex, 0));
 		float texels = max(length(gdx * tsz), length(gdy * tsz));     // texels per pixel
-		vec3 ch = channels(uv, g, 0.0, (sharp && texels < 0.8) ? 2 : 0);
+		vec2 uv_b = uv;
+		float tt = TIME * boil_rate;
+		if (boil > 0.0) {
+			// Two scales of turbulence (~1/25 and ~1/70 of a radian), each a pair
+			// of noise fields evolving in time: the displacement is smooth, so
+			// structures wobble and churn instead of jittering.
+			vec3 q = p * 25.0;
+			vec2 w = vec2(gnoise(q + vec3(0.0, 0.0, tt)), gnoise(q + vec3(7.1, 3.3, tt)));
+			vec3 q2 = p * 70.0;
+			w += 0.55 * vec2(gnoise(q2 + vec3(1.3, 0.0, tt * 1.8)), gnoise(q2 + vec3(2.7, 9.1, tt * 1.8)));
+			uv_b = uv + w * boil / tsz * vec2(1.0 / max(cos(lat), 0.2), 1.0);
+			uv_b.x = fract(uv_b.x);
+		}
+		vec3 ch = channels(uv_b, g, 0.0, (sharp && texels < 0.8) ? 2 : 0);
 		t_show = combine(ch);
 		if (detail_gain > 0.0 && t_show >= 0.0) {
 			// Multi-scale detail: compare with ever coarser mipmaps (each twice as
@@ -337,7 +364,7 @@ void fragment() {
 			// mostly network grain); only loop- and filament-sized structure.
 			float d = 0.0;
 			for (int k = 3; k <= 6; k++) {
-				float around = combine(channels(uv, g, lod0 + float(k), 1));
+				float around = combine(channels(uv_b, g, lod0 + float(k), 1));
 				float w = k <= 4 ? 0.4 : 0.3;
 				d += w * atan(5.0 * (t_show - around)) * 0.6366;   // 2/pi: -1..1
 			}
@@ -353,6 +380,11 @@ void fragment() {
 		// and filaments stay dark. Local contrast comes from the detail
 		// enhancement instead of from crushing the shadows.
 		t = pow(max(t_show, 0.0), explore_gamma);
+		if (flicker > 0.0) {
+			// Bright structure flickers, faster at small scales.
+			float fl = gnoise(p * 60.0 + vec3(0.0, 0.0, tt * 3.0)) + 0.5 * gnoise(p * 150.0 - vec3(0.0, tt * 5.0, 0.0));
+			t = clamp(t * (1.0 + flicker * fl * smoothstep(0.3, 0.9, t)), 0.0, 1.0);
+		}
 	}
 
 	vec3 col;
@@ -439,5 +471,5 @@ void fragment() {
 		float line = 1.0 - clamp(min(d.x, d.y) - 0.5, 0.0, 1.0);
 		col = mix(col, vec3(0.55, 0.85, 1.0), line * 0.45);
 	}
-	ALBEDO = col;
+	ALBEDO = safe_color(col);
 }

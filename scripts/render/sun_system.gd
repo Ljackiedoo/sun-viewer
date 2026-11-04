@@ -57,10 +57,11 @@ const Regions := preload("res://scripts/render/regions.gd")
 const Ephemeris := preload("res://scripts/render/ephemeris.gd")
 const Celestial := preload("res://scripts/render/celestial.gd")
 const PlasmaFlow := preload("res://scripts/render/plasma_flow.gd")
+const SunSound := preload("res://scripts/render/sun_sound.gd")
 ## Carrington (x, y, z) -> Godot axes: solar north (Carrington z) up.
 const CARRINGTON_AXES := Basis(Vector3(1, 0, 0), Vector3(0, 0, -1), Vector3(0, 1, 0))
 const DEPTH_SCALE := 0.03                   ## R_sun: parallax depth of the darkest lanes at picture depth 1
-const ATMOSPHERE_INTENSITY := 0.26          ## at the default "clouds" picture setting (0.7)
+const ATMOSPHERE_INTENSITY := 0.32          ## at the default "clouds" picture setting (0.7)
 
 ## Physical size of 1 R_sun in the room, in metres.
 @export var metres_per_rsun := 0.3:
@@ -105,6 +106,7 @@ var field_lines: MeshInstance3D
 var field_lines_prev: MeshInstance3D
 var seed_lines: MeshInstance3D
 var plasma: Node3D                        ## PlasmaFlow: solar wind and coronal rain
+var sound: AudioStreamPlayer3D            ## SunSound: the rumble, from the Sun's centre
 var rotation_axis: MeshInstance3D
 var earth_marker: Node3D
 var celestial: Node3D                     ## Celestial (celestial.gd)
@@ -209,6 +211,8 @@ func _ready() -> void:
 	seed_lines = _mesh_instance("SeedLines", null, _seed_mat)
 	plasma = PlasmaFlow.new()
 	carrington.add_child(plasma)
+	sound = SunSound.new()
+	add_child(sound)
 
 	_line_mat = StandardMaterial3D.new()
 	_line_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -500,6 +504,8 @@ func _apply_style() -> void:
 	# The procedural "boiling" detail is off: real structure, brought out by
 	# the detail enhancement, looks better than invented granulation.
 	m.set_shader_parameter("shimmer", 0.0)
+	m.set_shader_parameter("boil", 2.2 if (explore and animate) else 0.0)
+	m.set_shader_parameter("flicker", 0.18 if (explore and animate) else 0.0)
 	m.set_shader_parameter("detail_gain", picture.value("detail") if explore else 0.0)
 	m.set_shader_parameter("boil_speed", 0.08 if animate else 0.0)
 	_chromo_mat.set_shader_parameter("animate", animate)
@@ -519,6 +525,7 @@ func _apply_style() -> void:
 		mat.set_shader_parameter("intensity", 0.25 if explore else 0.2)
 	info_label.visible = not explore     # the panel shows the date in Explore
 	_plasma_wanted = explore and animate and powerful
+	sound.set_level(picture.value("sound"))
 	_sync_plasma()
 	for mat in [_ribbon_mat, _ribbon_prev_mat, _seed_mat]:
 		mat.set_shader_parameter("width", 0.0075 if explore else 0.0035)
@@ -547,7 +554,7 @@ func _apply_depth() -> void:
 	_atmo_mat.set_shader_parameter("prominences", powerful and prom > 0.0 and snapshot != null and snapshot.has_layer("br_surface"))
 	_atmo_mat.set_shader_parameter("prom_gain", 16.0 * prom)
 	_atmo_mat.set_shader_parameter("swirl", 0.25 if powerful else 0.0)
-	_atmo_mat.set_shader_parameter("drift", 0.015 if animate else 0.0)
+	_atmo_mat.set_shader_parameter("drift", 0.06 if animate else 0.0)
 	chromosphere.visible = style == Style.EXPLORE and picture.value("corona") > 0.0 and not atmosphere.visible
 	var depth := picture.value("depth")
 	_surface_mat.set_shader_parameter("depth_steps", 24 if (on and powerful and show_depth and depth > 0.0) else 0)
@@ -733,10 +740,10 @@ func rebuild_field_lines(crossfade := false) -> void:
 		_show_meshes(cached, crossfade)
 		return
 	var gen := _line_generation
-	var show := func(meshes: Dictionary) -> void:
+	var show_meshes := func(meshes: Dictionary) -> void:
 		if gen == _line_generation:
 			_show_meshes(meshes, crossfade)
-	_line_tasks.append(WorkerThreadPool.add_task(_build_task(snapshot, show)))
+	_line_tasks.append(WorkerThreadPool.add_task(_build_task(snapshot, show_meshes)))
 
 
 func _check_options_changed() -> void:

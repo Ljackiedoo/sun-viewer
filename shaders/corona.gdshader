@@ -52,6 +52,13 @@ uniform float gain = 1.0;
 
 varying vec3 model_pos;
 
+
+// A NaN or infinity in one pixel would be smeared over the whole screen by
+// the bloom (some GPUs produce them where others do not): never output one.
+vec3 safe_color(vec3 c) {
+	return all(lessThan(abs(c), vec3(1e4))) ? c : vec3(0.0);
+}
+
 vec2 lonlat_uv(vec3 p) {
 	return vec2(fract(atan(p.y, p.x) / TAU), clamp(0.5 - asin(clamp(p.z, -1.0, 1.0)) / PI, 0.0, 1.0));
 }
@@ -145,5 +152,5 @@ void fragment() {
 		acc += col * dens * dt;
 		t += dt;
 	}
-	ALBEDO = acc * gain * intensity * fade;
+	ALBEDO = safe_color(acc * gain * intensity * fade);
 }

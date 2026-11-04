@@ -60,7 +60,7 @@ static func build_arrays(lines: FieldLineSet, opt: FieldLineMesh.Options, grid: 
 		# Direction of B along the stored point order.
 		var forward := true
 		if grid != null:
-			var mid := (a + b) / 2
+			var mid := (a + b) >> 1
 			forward = grid.sample(lines.points[mid]).dot(lines.points[mid + 1] - lines.points[mid]) >= 0.0
 		var apex := 0.0
 		for i in range(a, b):

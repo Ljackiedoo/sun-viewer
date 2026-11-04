@@ -25,6 +25,7 @@ static func from_files(dir: String, meta: Dictionary) -> FieldLineSet:
 	if p == null or o == null or m == null or pol == null or sk == null:
 		return null
 	var flat := p.to_float32()
+	@warning_ignore("integer_division")
 	fls.points.resize(flat.size() / 3)
 	for i in fls.points.size():
 		fls.points[i] = Vector3(flat[3 * i], flat[3 * i + 1], flat[3 * i + 2])

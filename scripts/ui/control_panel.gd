@@ -322,6 +322,8 @@ func _build_picture(box: VBoxContainer) -> void:
 	_picture_slider(box, "brightness", "Brightness")
 	_picture_slider(box, "lines", "Field lines")
 	_picture_slider(box, "sky", "Stars and sky")
+	_picture_slider(box, "sound", "Sound of the Sun")
+	box.add_child(UiKit.label("Space is silent: the rumble is an artist's choice.", SMALL, MUTED, true))
 	_picture_science_note = UiKit.label("Science style keeps its colour tables exact; switch to Explore "
 		+ "for contrast, highlights, glow and more.", SMALL, MUTED, true)
 	box.add_child(_picture_science_note)

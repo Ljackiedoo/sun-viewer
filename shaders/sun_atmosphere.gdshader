@@ -45,7 +45,7 @@ uniform sampler2D palette : source_color, filter_linear, repeat_disable;
 uniform vec2 palette_span = vec2(0.5, 0.45);                        // palette position: x + y * level
 
 uniform float top = 0.3;                  // R_sun: shell from r = 1 to 1 + top
-uniform float height_low = 0.018;         // scale height of faint regions, R_sun
+uniform float height_low = 0.028;         // scale height of faint regions, R_sun
 uniform float height_high = 0.1;        // ... and of the brightest
 uniform float threshold = 0.12;           // level where the glow begins
 uniform float intensity = 0.35;
@@ -66,6 +66,13 @@ uniform float prom_gradient = 0.25;       // G per magnetogram texel: weaker inv
 varying vec3 model_pos;
 
 #include "res://shaders/noise.gdshaderinc"
+
+
+// A NaN or infinity in one pixel would be smeared over the whole screen by
+// the bloom (some GPUs produce them where others do not): never output one.
+vec3 safe_color(vec3 c) {
+	return all(lessThan(abs(c), vec3(1e4))) ? c : vec3(0.0);
+}
 
 vec2 lonlat_uv(vec3 p) {
 	return vec2(fract(atan(p.y, p.x) / TAU), clamp(0.5 - asin(clamp(p.z, -1.0, 1.0)) / PI, 0.0, 1.0));
@@ -211,6 +218,6 @@ void fragment() {
 		}
 		t += dt;
 	}
-	ALBEDO = acc * intensity + acc_p * prom_gain;
-	ALPHA = 1.0 - trans;
+	ALBEDO = safe_color(acc * intensity + acc_p * prom_gain);
+	ALPHA = (trans >= 0.0 && trans <= 1.0) ? 1.0 - trans : 0.0;
 }

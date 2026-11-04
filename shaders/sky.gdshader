@@ -1,7 +1,13 @@
 // The night sky behind the Sun, placed where it really is.
 //
+// Drawn on the inside of a huge sphere that follows the camera (main.gd,
+// SkyDome), behind everything else, not as Godot's environment sky: an
+// environment sky also makes Godot build reflection maps from it every
+// frame it changes, which this viewer never uses and which failed on some
+// AMD GPUs (and left the desktop view white).
+//
 // Every pixel of the background asks: which direction am I looking in? That
-// direction (EYEDIR, world space) is turned into celestial coordinates (ICRS:
+// direction (world space) is turned into celestial coordinates (ICRS:
 // x towards right ascension 0h, z towards the north celestial pole) with
 // `world_to_icrs`, which the app updates as the Sun turns, so the stars stay
 // fixed relative to the Sun and the planets.
@@ -18,7 +24,8 @@
 // shader only paints what lies behind them: the map with its point-like stars
 // clipped down to their surroundings (what is left is the unresolved glow of
 // the Milky Way), or the procedural sky without its random stars.
-shader_type sky;
+shader_type spatial;
+render_mode unshaded, cull_front, fog_disabled, shadows_disabled;
 
 #include "res://shaders/noise.gdshaderinc"
 
@@ -189,14 +196,18 @@ vec3 procedural_sky(vec3 d) {
 	return milky_way + galaxies + s;
 }
 
-void sky() {
-	if (AT_CUBEMAP_PASS) {
-		// Only used for reflections and ambient light, which the viewer does
-		// not take from the sky: keep that pass cheap.
-		COLOR = base_color;
-	} else {
-		vec3 d = normalize(world_to_icrs * EYEDIR);
-		vec3 c = mode == 0 ? star_map_color(d) : procedural_sky(d);
-		COLOR = base_color + c * brightness;
-	}
+varying vec3 sky_dir;
+
+void vertex() {
+	// The dome is centred on the camera and not rotated: a vertex's position
+	// is its direction from the eye.
+	sky_dir = VERTEX;
+}
+
+void fragment() {
+	vec3 d = normalize(world_to_icrs * normalize(sky_dir));
+	vec3 c = mode == 0 ? star_map_color(d) : procedural_sky(d);
+	vec3 col = base_color + c * brightness;
+	// Never pass on a NaN or infinity: the bloom would smear it over the screen.
+	ALBEDO = all(lessThan(abs(col), vec3(1e4))) ? col : base_color;
 }

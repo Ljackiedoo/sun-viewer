@@ -31,6 +31,13 @@ varying vec4 v_color;
 varying float v_strength;
 varying float v_taper;
 
+
+// A NaN or infinity in one pixel would be smeared over the whole screen by
+// the bloom (some GPUs produce them where others do not): never output one.
+vec3 safe_color(vec3 c) {
+	return all(lessThan(abs(c), vec3(1e4))) ? c : vec3(0.0);
+}
+
 void vertex() {
 	vec3 p = (MODELVIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	vec3 t = mat3(MODELVIEW_MATRIX) * NORMAL;
@@ -66,5 +73,6 @@ void fragment() {
 	}
 	vec3 hot = mix(v_color.rgb, vec3(1.0, 0.92, 0.78), 0.2 + 0.45 * v_strength);
 	vec3 col = v_color.rgb * glow * 0.35 + hot * core * (0.45 + 0.7 * v_strength);
-	ALBEDO = col * (1.0 + pulse) * intensity * fade * v_color.a * v_taper;
+	float near = smoothstep(0.12, 0.5, length(VERTEX));   // lines passing the eye fade instead of slicing it
+	ALBEDO = safe_color(col * (1.0 + pulse) * intensity * fade * v_color.a * v_taper * near);
 }

@@ -762,6 +762,13 @@ bilinear reads (the hardware's linear filter does part of the weighting).
 Bilinear filtering makes texels into soft blobs; bicubic keeps edges crisp
 without the blocks of nearest-neighbour sampling.
 
+**It boils.** With *Motion* on, the channels are read through a slowly
+evolving turbulence (`boil`: two scales of gradient noise, a few texels of
+displacement, the third noise coordinate is time) and bright structure
+flickers (`flicker`). The structure stays the data's, but it never stands
+still: what makes a ball of gas at a million degrees look alive rather than
+printed. The atmosphere's lean drifts with time too.
+
 **Relief and depth follow shape, not grain.** Bump mapping every texel made
 the plasma look like crumbly rock: a glowing gas has domes and valleys, not
 pebbles. The relief and the parallax depth read the height field
@@ -1622,6 +1629,15 @@ After all objects are drawn, Godot processes the whole HDR image:
 - **Exposure** multiplies everything before tone mapping (the *Brightness*
   slider), like a camera's exposure.
 
+**One bad pixel can white out the screen.** The bloom blurs bright pixels
+over large areas; a single NaN ("not a number", e.g. from `pow` of a
+negative number or `normalize` of a zero vector) or infinity spreads through
+every level of the blur and the whole picture turns white or black. GPUs
+differ in where they produce such values, so it can happen on one machine
+and never on another. Every glowing shader therefore ends with
+`ALBEDO = safe_color(...)`, which replaces anything that is not a normal
+number by black.
+
 *Elsewhere:* every game since ~2005 uses bloom and tone mapping; the mip
 pyramid is the same structure as image pyramids in computer vision and the
 two-band blending of the pipeline.
@@ -1696,8 +1712,8 @@ off-centre).
   surface relief is invisible in stereo from there; it starts to show when
   you bring the Sun close. What gives depth from a distance is what really
   has depth: the field lines (metres), the atmosphere (5–15 cm) and the
-  limb. Hence also the VR start: the Sun a metre across, 2.6 m away, its
-  field lines reaching out towards you.
+  limb. Hence also the VR start: the Sun 3.6 m across, its surface 2.6 m
+  away, its field lines arching over you.
 - **A head never keeps still.** Anything that flickers when it moves by a
   fraction of a pixel (unfiltered textures, noise finer than a pixel, stars
   smaller than a pixel) shimmers all the time in VR. Hence mipmaps and

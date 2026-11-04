@@ -33,6 +33,13 @@ varying vec3 v_color;
 varying float v_sigma;
 varying float v_halo;
 
+
+// A NaN or infinity in one pixel would be smeared over the whole screen by
+// the bloom (some GPUs produce them where others do not): never output one.
+vec3 safe_color(vec3 c) {
+	return all(lessThan(abs(c), vec3(1e4))) ? c : vec3(0.0);
+}
+
 void vertex() {
 	vec3 p = (MODELVIEW_MATRIX * vec4(VERTEX * distance, 1.0)).xyz;
 	float mag = UV2.x;
@@ -51,5 +58,5 @@ void fragment() {
 	float r2 = dot(v_corner, v_corner);       // squared distance from the star, pixels
 	float core = exp(-0.5 * r2 / (v_sigma * v_sigma));
 	float halo = v_halo * exp(-sqrt(r2) / 2.2) * (1.0 - smoothstep(6.0, 9.0, sqrt(r2)));
-	ALBEDO = v_color * (core + halo);
+	ALBEDO = safe_color(v_color * (core + halo));
 }

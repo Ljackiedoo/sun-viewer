@@ -23,12 +23,12 @@ static func short_month(month: int) -> String:
 	return MONTHS[month - 1].substr(0, 3)
 
 
-static func label(text: String, size_px: int, color: Color, wrap := false) -> Label:
+static func label(text: String, size_px: int, color: Color, wrap_text := false) -> Label:
 	var l := Label.new()
 	l.text = text
 	l.add_theme_font_size_override("font_size", size_px)
 	l.add_theme_color_override("font_color", color)
-	if wrap:
+	if wrap_text:
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	return l

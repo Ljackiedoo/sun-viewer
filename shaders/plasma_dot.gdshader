@@ -11,6 +11,13 @@ uniform float intensity = 1.0;
 varying vec2 corner;
 varying vec4 tint;
 
+
+// A NaN or infinity in one pixel would be smeared over the whole screen by
+// the bloom (some GPUs produce them where others do not): never output one.
+vec3 safe_color(vec3 c) {
+	return all(lessThan(abs(c), vec3(1e4))) ? c : vec3(0.0);
+}
+
 void vertex() {
 	// Centre of the particle in view space; the quad is spread out in view
 	// space, so it always faces the eye.
@@ -27,5 +34,6 @@ void vertex() {
 
 void fragment() {
 	float r2 = dot(corner, corner);
-	ALBEDO = tint.rgb * tint.a * exp(-r2 * 4.0) * intensity;
+	float near = smoothstep(0.1, 0.4, length(VERTEX));
+	ALBEDO = safe_color(tint.rgb * tint.a * exp(-r2 * 4.0) * intensity * near);
 }

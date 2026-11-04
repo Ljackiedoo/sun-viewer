@@ -45,14 +45,17 @@ const StarField := preload("res://scripts/render/star_field.gd")
 ## Where the Sun sits in the room at start / on reset (desktop: the orbit
 ## camera frames it).
 const SUN_HOME := Transform3D(Basis.IDENTITY, Vector3(0, 1.35, -1.6))
-## In VR the Sun starts big and a little further away: a metre across, its
-## centre near eye height 2.6 m in front of you, so the field lines and the
-## glow reach out towards you and fill your view (a small ball close by reads
-## as a model on a table). Grab it with both hands to scale it.
-const SUN_HOME_XR := Transform3D(Basis.IDENTITY, Vector3(0, 1.5, -2.6))
-const XR_METRES_PER_RSUN := 0.5
+## In VR the Sun starts huge: 3.6 m across, its centre 4.4 m in front of you
+## and above eye level, about 50 degrees of your view, its surface 2.6 m
+## away. You stand inside its corona and within reach of its field lines,
+## which arch over you, and the solar wind streams past (a small ball close
+## by reads as a model on a table). Grab it with both hands to scale it down.
+const SUN_HOME_XR := Transform3D(Basis.IDENTITY, Vector3(0, 2.1, -4.4))
+const XR_METRES_PER_RSUN := 1.8
 ## The real night sky (NASA SVS Deep Star Maps 2020; python/make_sky_texture.py).
 const SKY_MAP := "res://assets/sky/starmap_8k.jpg"
+const SKY_SHADER := preload("res://shaders/sky.gdshader")
+const SKY_DISTANCE := 2500.0            ## metres: the sky dome, behind the stars (1500 m), inside the cameras' far plane
 ## Settings that are not about the picture (the graphics quality), kept between sessions.
 const SETTINGS := "user://settings.cfg"
 
@@ -61,7 +64,8 @@ const SETTINGS := "user://settings.cfg"
 @onready var runner: PipelineRunner = $PipelineRunner
 @onready var environment: Environment = $WorldEnvironment.environment
 @onready var floor_grid: MeshInstance3D = $Floor
-@onready var _sky_mat: ShaderMaterial = environment.sky.sky_material
+var _sky_mat: ShaderMaterial
+var sky_dome: MeshInstance3D            ## the night sky, a sphere around the camera (sky.gdshader)
 
 var current_index := -1
 var playing := false
@@ -109,6 +113,7 @@ func _ready() -> void:
 	sun.settings_changed.connect(_apply_environment)
 	sun.prebuilt.connect(_on_prebuilt)
 	sun.meshes_invalidated.connect(_on_meshes_invalidated)
+	_build_sky_dome()
 	stars = StarField.new()
 	add_child(stars)
 	_sky_mat.set_shader_parameter("catalog_stars", stars.count > 0)
@@ -341,6 +346,7 @@ func _process(delta: float) -> void:
 	var cam := get_viewport().get_camera_3d()
 	if cam != null:
 		stars.place(to_icrs.transposed(), cam.global_position)
+		sky_dome.global_position = cam.global_position
 	if _args.has("stats"):
 		_stats_clock += delta
 		if _stats_clock >= 1.0:
@@ -557,6 +563,27 @@ func set_sky_map(on: bool) -> void:
 	_sky_mat.set_shader_parameter("star_map", load(SKY_MAP) if sky_map else null)
 	_sky_mat.set_shader_parameter("mode", 0 if sky_map else 1)
 	view_changed.emit()
+
+
+## The sky as a big sphere seen from inside, following the camera (see sky.gdshader
+## for why not an environment sky). Drawn first, behind everything.
+func _build_sky_dome() -> void:
+	_sky_mat = ShaderMaterial.new()
+	_sky_mat.shader = SKY_SHADER
+	_sky_mat.render_priority = -100
+	var sphere := SphereMesh.new()
+	sphere.radius = SKY_DISTANCE
+	sphere.height = SKY_DISTANCE * 2.0
+	sphere.radial_segments = 64
+	sphere.rings = 32
+	sky_dome = MeshInstance3D.new()
+	sky_dome.name = "SkyDome"
+	sky_dome.mesh = sphere
+	sky_dome.material_override = _sky_mat
+	sky_dome.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	sky_dome.top_level = true
+	sky_dome.custom_aabb = AABB(Vector3.ONE * -1e5, Vector3.ONE * 2e5)
+	add_child(sky_dome)
 
 
 func reset_sun() -> void:

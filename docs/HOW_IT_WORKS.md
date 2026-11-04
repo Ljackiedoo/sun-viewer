@@ -473,7 +473,7 @@ point.
 | `field_ribbon` | field lines | ribbons turned towards the camera in the vertex shader; bright core + soft halo; additive blending; pulses along B |
 | `current_sheet` | the heliospheric current sheet | thin glowing layer, brighter seen edge-on |
 | `source_surface` | the source surface | Br at r = 2.5, red/blue |
-| `sky` | the night sky | each background pixel's direction turned into right ascension and declination: a real star map (equirectangular texture, its point stars clipped away when the catalogue stars are drawn) or procedural Milky Way and galaxies |
+| `sky` | the night sky (on a sphere around the camera, `SkyDome` in main.gd, not an environment sky: that made Godot build unused reflection maps, which failed on some AMD GPUs) | each background pixel's direction turned into right ascension and declination: a real star map (equirectangular texture, its point stars clipped away when the catalogue stars are drawn) or procedural Milky Way and galaxies |
 | `stars` | the ~26 000 brightest stars | one tiny square per star, sized in pixels in the vertex shader: crisp points at any resolution (`star_field.gd`) |
 | `planet`, `planet_ring`, `orbit` | planets, Saturn's rings, orbits | lit from the Sun by hand (Lambert); rings cut out of a square; orbit lines fade near the eyes |
 | `floor_grid` | VR floor | a patch of grid under the user's feet, fading within ~2 m |
@@ -580,9 +580,11 @@ match the colour tables exactly.
 - **Rigs.** `desktop_rig.gd`: orbit camera (right-drag, wheel), the panel as a
   2-D overlay, keyboard shortcuts. `xr_rig.gd`: two VR controllers with laser
   pointers; grab the Sun to move/turn it, both hands to scale (a short
-  vibration when you grab or trace a line). In VR the Sun starts a metre
-  across, 2.6 m away (`SUN_HOME_XR`), and the Earth arrow is hidden (you
-  stand where Earth is). The panel is
+  vibration when you grab or trace a line). In VR the Sun starts huge, 3.6 m
+  across with its surface 2.6 m away (`SUN_HOME_XR`): you stand inside its
+  corona, field lines arch over you. The Earth arrow is hidden (you stand
+  where Earth is). `sun_sound.gd` plays an artist's rumble from the Sun's
+  centre in 3-D (generated at startup; space is silent). The panel is
   the same `ControlPanel`, rendered into a texture on a quad
   (`world_panel.gd`); the laser pointer is converted into mouse events, so the
   whole panel works in VR unchanged. This is also why the panel avoids popups

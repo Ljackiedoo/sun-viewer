@@ -82,7 +82,7 @@ func set_lines(lines: FieldLineSet, rss: float, euv: Image, euv_range: Vector2) 
 						+ RibbonMesh._euv_level(euv, euv_range, lines.points[b - 1]))
 				if g >= RAIN_MIN_GLOW:
 					loops.append([g, l])
-		var step := maxi(1, open_ids.size() / MAX_WIND_PATHS)
+		var step := maxi(1, ceili(float(open_ids.size()) / MAX_WIND_PATHS))
 		for k in range(0, open_ids.size(), step):
 			var path := _wind_path(lines, open_ids[k], rss)
 			if not path.is_empty():
