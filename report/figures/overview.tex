@@ -1,0 +1,52 @@
+% System overview diagram (TikZ), included by sections/03-overview.tex.
+% Edit the node texts freely; the layout follows from `right=of` / `below=of`.
+\begin{tikzpicture}[
+    font=\footnotesize,
+    node distance=4mm and 7mm,
+    box/.style={draw, rounded corners=2pt, align=center, minimum height=9mm,
+                inner sep=3pt, fill=white},
+    data/.style={box, fill=blue!6},
+    proc/.style={box, fill=orange!10},
+    store/.style={box, fill=gray!12},
+    sink/.style={box, fill=green!8},
+    arr/.style={-{Latex[length=2mm]}, thick},
+    group/.style={draw, dashed, rounded corners=4pt, inner sep=5pt},
+    grouplabel/.style={font=\footnotesize\bfseries, anchor=south west},
+  ]
+  % sources
+  \node[data] (aia)  {SDO/AIA\\EUV images};
+  \node[data, below=of aia] (mag) {GONG / HMI\\magnetograms};
+  \node[data, below=of mag] (solo) {Solar Orbiter,\\STEREO-A};
+
+  % offline pipeline
+  \node[proc, right=of mag, yshift=12mm] (fetch) {fetch\\(cache, retries,\\fallbacks)};
+  \node[proc, right=of fetch] (pfss) {magnetogram\\$\rightarrow$ PFSS\\$\rightarrow$ field lines};
+  \node[proc, below=of pfss, yshift=-4mm] (euv) {EUV maps around\\the sphere,\\hole filling};
+  \node[store, right=of pfss, yshift=-8mm] (snap) {snapshot\\folder\\\texttt{.npy} +\\\texttt{manifest.json}};
+
+  % real time
+  \node[proc, right=of snap] (lib) {library,\\loading};
+  \node[proc, right=of lib, yshift=8mm] (render) {shaders: surface,\\atmosphere, corona,\\ribbons, sky, planets};
+  \node[proc, below=of render] (ui) {interaction:\\panel, time,\\tracing};
+  \node[sink, right=of render, yshift=-6mm] (screen) {desktop\\or VR\\headset};
+
+  \draw[arr] (aia) -- (fetch);
+  \draw[arr] (mag) -- (fetch);
+  \draw[arr] (solo) -- (fetch);
+  \draw[arr] (fetch) -- (pfss);
+  \draw[arr] (fetch) |- (euv);
+  \draw[arr] (pfss) -- (snap);
+  \draw[arr] (euv) -| (snap);
+  \draw[arr] (snap) -- (lib);
+  \draw[arr] (lib) |- (render);
+  \draw[arr] (lib) |- (ui);
+  \draw[arr] (render) -| (screen);
+  \draw[arr] (ui) -| (screen);
+
+  \begin{scope}[on background layer]
+    \node[group, fit=(fetch)(pfss)(euv)] (offline) {};
+    \node[group, fit=(lib)(render)(ui)] (realtime) {};
+  \end{scope}
+  \node[grouplabel] at (offline.north west) {offline: Python, minutes per date};
+  \node[grouplabel] at (realtime.north west) {real time: Godot, $\sim$14\,ms per frame};
+\end{tikzpicture}

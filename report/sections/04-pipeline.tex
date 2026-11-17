@@ -1,0 +1,85 @@
+%% ============================================================ DATA PIPELINE
+%% About 1.5 pages. For each stage: the problem, the idea, the key choice and
+%% why. Equations where they say something precisely (the PFSS boundary
+%% conditions, the blending weights); no code. Numbers belong here (grid
+%% sizes, how many lines, how long it takes).
+%% Sources: docs/HOW_IT_WORKS.md section 3 (3.1-3.8), python/sunpipe/config.py
+%% for every parameter value.
+
+\section{Data Pipeline}
+\label{sec:pipeline}
+
+\todo{One paragraph: \file{build_snapshot.py} runs the stages below for one
+date or a series; what goes in, what comes out, how long it takes.}
+
+\subsection{Fetching data robustly}
+\label{sec:pipeline-fetch}
+%% fetch.py: local cache; retries; GONG -> HMI synoptic fallback; a host that
+%% timed out is remembered for an hour (down_hosts.json) so the next requests
+%% go to the alternative at once; slow VSO exports with long timeouts;
+%% optional observers (Solar Orbiter, STEREO) are skipped if unavailable.
+\todo{Sources and fallbacks; why robustness matters for a tool that
+downloads on demand.}
+
+\subsection{The magnetic field: PFSS}
+\label{sec:pipeline-pfss}
+%% magnetogram.py, pfss_model.py: synoptic map -> 360x180 boundary; PFSS:
+%% B = -grad(phi), Laplace's equation between the surface and the source
+%% surface at r_ss = 2.5 R_sun, where the field is forced radial. Coarse B
+%% grid exported for the interactive tracer.
+\todo{The model in two sentences and one equation; the parameter
+$r_\mathrm{ss}$; what the model gives us (open/closed field, current sheet).}
+%
+% \begin{equation}
+%   \nabla^2 \Phi = 0, \quad \mathbf{B} = -\nabla\Phi, \quad
+%   B_r(\Rsun) = B_r^\mathrm{obs}, \quad \Phi(r_\mathrm{ss}) = 0
+% \end{equation}
+
+\subsection{Field lines}
+\label{sec:pipeline-lines}
+%% fieldlines.py: three seeding strategies (uniform, flux-weighted, from the
+%% source surface), what each shows; ~1450 lines; open/closed classification.
+\todo{Seeding and why three strategies.}
+
+\subsection{Extreme-ultraviolet maps around the whole sphere}
+\label{sec:pipeline-euv}
+%% euv.py: ~15 dates per wavelength (+-15 days, every 2 days); per texel:
+%% differential rotation, projection into each image, mu = cos(viewing
+%% angle); centre-to-limb correction; gain matching chained in time;
+%% blending in log brightness with weights mu^3 exp(-age/5 d), two bands
+%% (smooth part averaged, fine detail from the single best view, weights^30);
+%% the day's own image on top where mu >= 0.5. A figure showing one input
+%% image, the blend weights, and the final map works very well here.
+\todo{The blending scheme; write the weight as an equation.}
+%
+% \begin{equation}
+%   w_i = \mu_i^3 \, e^{-|t_i - t_0| / \tau}, \qquad \tau = \SI{5}{days}
+% \end{equation}
+
+\begin{figure}[t]
+  \centering
+  \placeholder{0.45\linewidth}{EUV map construction: (a) one AIA image, (b)
+  its coverage on the map, (c) the blended whole-sphere map. Make with
+  \texttt{validate\_snapshot.py --png} or matplotlib.}
+  \caption{\todo{Caption.}}
+  \Description{\todo{Describe the figure for screen readers.}}
+  \label{fig:euv}
+\end{figure}
+
+\subsection{Filling what no telescope saw}
+\label{sec:pipeline-holefill}
+%% holefill.py: ~1% of the sphere (a polar cap) is never seen from Earth's
+%% orbit. Flatten to a local equal-area map; large scale from a fit against
+%% the magnetic model, continued into the hole by Laplace's equation; small
+%% scale by image quilting from the ring around it, same field type
+%% preferred; Poisson blending for the seams; every filled texel flagged
+%% (_synthetic mask) and shown on request. compare_holefill.py evaluates it
+%% by hiding real data.
+\todo{The method in steps; how it is evaluated (\cref{sec:results}).}
+
+\subsection{The snapshot}
+\label{sec:pipeline-snapshot}
+%% export.py: what files a snapshot contains, the resolution modes ("data
+%% saver", standard, "extra sharp" 4096x2048), sizes on disk. A small table
+%% (file, shape, meaning) is useful for whoever continues the project.
+\todo{Contents and sizes; resolution modes.}

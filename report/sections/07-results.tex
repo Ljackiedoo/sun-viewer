@@ -1,0 +1,67 @@
+%% ============================================================ RESULTS
+%% About 1.5 pages. Three kinds of evidence:
+%%   1. Gallery: what the system shows (dates, layers, events) - figures.
+%%   2. Accuracy: the checks that show the system is right (table below).
+%%   3. Performance: frame times on the hardware you have, pipeline times,
+%%      memory - with the machine described exactly (GPU, CPU, headset).
+%% Every number in this table came from a run during development; the
+%% rendering has changed since, so measure them again on the final version
+%% and write down how (command, machine) in the text or a footnote.
+%% How: tests/test_tracer.gd, tests/test_celestial.gd (commands in the
+%% appendix), python/compare_holefill.py, the --stats option for frame rates.
+%% A user study is not required for this kind of report; if you show the
+%% viewer to people, a few observations are still worth a paragraph.
+
+\section{Results}
+\label{sec:results}
+
+\todo{Gallery paragraph(s) with figures: the September 2017 flares, a quiet
+Sun (2019 eclipse date), a coronal hole; Science vs Explore.}
+
+\subsection{Accuracy}
+\label{sec:results-accuracy}
+
+\begin{table}[t]
+  \caption{Checks of the system against reference implementations.
+  \todo{Re-run all on the final version.}}
+  \label{tab:accuracy}
+  \small
+  \begin{tabular}{@{}p{0.25\linewidth}p{0.27\linewidth}p{0.4\linewidth}@{}}
+    \toprule
+    Check & Reference & Result \\
+    \midrule
+    Interactive tracer & Python field lines & median deviation \SI{0.013}{\Rsun} \\
+     & & open/closed agree: 139/139 \\
+    Planet directions & astropy (JPL DE440) & $\le 7'$ (2010--2024) \\
+    Earth vs.\ Earth arrow & snapshot $L_0, B_0$ & $\le \ang{0.014}$ (14 snapshots) \\
+    Hole filling & hidden real data & \todo{run \texttt{compare\_holefill.py}} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\todo{Explain each check in one or two sentences: what is compared, why it
+shows the system is right. The Earth-arrow test is a nice example of
+testing a chain of transforms end to end.}
+
+\subsection{Performance}
+\label{sec:results-performance}
+
+\begin{table}[t]
+  \caption{Timings. \todo{Machine: GPU, CPU, RAM, headset, resolution.}}
+  \label{tab:performance}
+  \small
+  \begin{tabular}{@{}lr@{}}
+    \toprule
+    Stage & Time \\
+    \midrule
+    Snapshot build (pipeline, standard mode) & \todo{} \\
+    Snapshot load in the viewer & \todo{} \\
+    Ribbon mesh build (worker thread) & \todo{$\sim$\SI{270}{\milli\second}} \\
+    Frame, desktop, Powerful & \todo{} \\
+    Frame, VR, Powerful / Performance & \todo{} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\todo{Where the frame time goes (the corona and atmosphere ray marches, sky);
+what Performance changes.}

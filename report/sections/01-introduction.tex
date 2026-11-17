@@ -1,0 +1,42 @@
+%% ============================================================ INTRODUCTION
+%% About 1 page. The reader should know after this section: what problem,
+%% what you built, what is new or interesting about it, and what comes where.
+%% The usual shape:
+%%   1. Motivation (1 paragraph): why look at the Sun in 3-D at all? Space
+%%      weather, the 2017 flares, public understanding; the data exist but are
+%%      scattered (images from one side, models in scientific code).
+%%   2. The gap (1 paragraph): what existing viewers do and do not do
+%%      (2-D image browsers, field-line plots in Python, few immersive tools).
+%%   3. What you built (1 paragraph), pointing at the teaser figure.
+%%   4. Contributions: a bullet list, 3-5 items, each one sentence that a
+%%      reader could check in the paper. Then one sentence on the structure.
+%% Write the introduction last: it is easier once the rest exists.
+
+\section{Introduction}
+\label{sec:intro}
+
+\todo{Motivation. Why the Sun, why 3-D, why now.}
+
+\todo{The gap: data and models exist, but seeing them together as one object
+in space and time is hard.}
+
+We present \project{} (\cref{fig:teaser}), \todo{one-paragraph description}.
+
+Our contributions are:
+\begin{itemize}
+  \item \todo{An end-to-end pipeline from public archives (SDO, GONG, Solar
+    Orbiter) to self-contained per-date snapshots, robust to unavailable
+    data sources (\cref{sec:pipeline}).}
+  \item \todo{Whole-sphere EUV maps blended from images over $\pm$15 days,
+    with the never-observed polar cap filled by guided texture synthesis and
+    flagged (\cref{sec:pipeline-euv}).}
+  \item \todo{A real-time renderer for VR that combines the data with a
+    volumetric corona and atmosphere, field-line ribbons and the sky at its
+    true orientation (\cref{sec:rendering}).}
+  \item \todo{Interaction designed for VR: smooth time playback, tracing
+    one's own field lines, explanations for a lay audience
+    (\cref{sec:interaction}).}
+\end{itemize}
+
+\todo{One sentence: \cref{sec:related} reviews \dots, \cref{sec:overview}
+gives an overview, \dots}

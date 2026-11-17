@@ -1,0 +1,6 @@
+# latexmk settings: `latexmk` in this folder builds build/main.pdf.
+$pdf_mode = 1;
+$out_dir = 'build';
+@default_files = ('main.tex');
+# BibTeX runs inside build/: tell it where references.bib is.
+ensure_path('BIBINPUTS', '..');

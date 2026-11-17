@@ -1,0 +1,40 @@
+%% ============================================================ RELATED WORK
+%% About 0.5-0.75 page. Not a list of summaries: group the work into a few
+%% themes (one paragraph each) and end each paragraph with how your system
+%% relates ("unlike X, we ..."; "we build on Y for ..."). 15-30 references in
+%% total is normal for a paper of this length.
+%% Every entry in references.bib was written from memory: check authors,
+%% pages and year on NASA ADS (ui.adsabs.harvard.edu) or the publisher, and
+%% add the DOI, before handing in.
+
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Solar data and viewers.}
+\todo{The instruments: SDO~\cite{pesnell2012sdo} with AIA~\cite{lemen2012aia}
+and HMI~\cite{scherrer2012hmi}, GONG~\cite{harvey1996gong}, Solar Orbiter
+EUI~\cite{rochus2020eui}. Viewers: Helioviewer~\cite{helioviewer} and
+JHelioviewer~\cite{mueller2017jhv} show images and some 3-D context; the
+analysis tools in SunPy~\cite{sunpy2020}. Coordinate systems for solar
+data~\cite{thompson2006coordinates}. How we differ: whole sphere, field
+model and images together, immersive, aimed also at non-experts.}
+
+\paragraph{Models of the coronal magnetic field.}
+\todo{PFSS~\cite{altschuler1969,schatten1969,schrijver2003pfss}, the
+implementation we use~\cite{stansby2020pfsspy}. Why PFSS and not MHD or NLFFF
+models: speed, needs only a magnetogram; its known limits
+(\cref{sec:limitations}).}
+
+\paragraph{Rendering techniques we build on.}
+\todo{Bump mapping~\cite{blinn1978}, parallax occlusion
+mapping~\cite{tatarchuk2006pom}, gradient noise~\cite{perlin1985,perlin2002},
+illuminated / ribbon field lines~\cite{stalling1997}, marching
+squares~\cite{lorensen1987}, tone mapping~\cite{reinhard2002}, texture
+synthesis~\cite{efros2001quilting} and Poisson
+blending~\cite{perez2003poisson}, multi-scale enhancement of solar
+images~\cite{morgan2014mgn}; a general reference is
+\cite{akenine2018rtr}.}
+
+\paragraph{Immersive scientific visualisation.}
+\todo{VR for scientific data~\cite{vandam2000}; planetarium-style software
+for the sky; what is known about VR for learning. What we take from it.}

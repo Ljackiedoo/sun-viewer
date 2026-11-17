@@ -1,0 +1,150 @@
+%% Report in ACM "sigconf" format used for SIGGRAPH papers.
+%% Build:  latexmk -pdf main.tex      (or pdflatex, bibtex, pdflatex, pdflatex)
+%% See README.md in this folder for how the template is organised.
+%%
+%% `nonacm` drops the ACM copyright block and the "ACM Reference Format"
+%% box, which only make sense for a paper ACM actually publishes.
+%% For a draft with line numbers (handy for your supervisor's comments):
+%%   \documentclass[sigconf,nonacm,review]{acmart}
+\documentclass[sigconf,nonacm]{acmart}
+
+% ---------------------------------------------------------------- packages
+% acmart already loads: graphicx, xcolor, booktabs, hyperref, amsmath, natbib.
+\usepackage{subcaption}            % (a)/(b) sub-figures
+\usepackage{listings}              % short code excerpts
+\usepackage{siunitx}               % numbers with units: \SI{14}{\milli\second}
+\usepackage{tikz}                  % the system-overview diagram
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds}
+\usepackage{dirtree}               % the repository map in the appendix
+\usepackage[capitalise,noabbrev]{cleveref}   % \cref{fig:overview} -> "Figure 2"
+
+% ---------------------------------------------------------------- macros
+% Draft notes. Set \draftfalse to hide every TODO before handing in, then
+% search the .log for "TODO" to be sure none is left in the text.
+\newif\ifdraft \drafttrue
+\newcommand{\todo}[1]{\ifdraft{\color{red}\textbf{[TODO:} #1\textbf{]}}\fi}
+
+% A grey box with a description, for figures you have not made yet.
+% Usage: \placeholder{0.4\linewidth}{What the figure will show}
+\newcommand{\placeholder}[2]{%
+  \fbox{\parbox[c][#1][c]{\dimexpr\linewidth-2\fboxsep-2\fboxrule}{\centering\small\color{gray}#2}}}
+
+\newcommand{\Rsun}{\ensuremath{R_\odot}}          % solar radius
+\newcommand{\project}{\textsc{Sun Viewer}}        % the system's name, written the same everywhere
+% File and function names in typewriter type, which may break after / . _
+% (long paths in narrow columns). Write _ plainly: \file{build_snapshot.py}
+\DeclareUrlCommand\file{\urlstyle{tt}}
+% Narrow columns: let TeX stretch a line a little more before it overflows.
+\setlength{\emergencystretch}{1em}
+
+% Godot's shading language is C-like; this is close enough for short excerpts.
+\lstdefinelanguage{gdshader}{
+  language=C,
+  morekeywords={shader_type,render_mode,uniform,varying,vec2,vec3,vec4,mat3,mat4,
+    sampler2D,in,out,inout,discard,textureGrad,dFdx,dFdy,fwidth},
+}
+\lstset{
+  basicstyle=\ttfamily\footnotesize, columns=fullflexible, keepspaces=true,
+  commentstyle=\color{gray}, keywordstyle=\bfseries, frame=tb, framesep=3pt,
+  xleftmargin=0pt, aboveskip=6pt, belowskip=4pt, breaklines=true,
+}
+
+% ---------------------------------------------------------------- title block
+\begin{document}
+
+\title{\project: An Immersive, Data-Driven View of the Sun's Surface,
+  Magnetic Field and Surroundings}
+% Alternatives: "Walking Around the Sun: ...", "Real Sun Data in Virtual Reality".
+% SIGGRAPH titles name the thing and its key idea in one line.
+
+\author{\todo{Your Name}}
+\affiliation{%
+  \institution{\todo{University}}
+  \department{\todo{Department}}
+  \city{\todo{City}}
+  \country{\todo{Country}}}
+\email{you@university.edu}   % TODO: plain text only (no commands inside \email)
+
+\renewcommand{\shortauthors}{\todo{Your Name}}
+
+% ---------------------------------------------------------------- abstract
+% 150-200 words, one paragraph, no citations, no figures. Five sentences is
+% a good shape: (1) the problem, (2) what you built, (3) how, in one breath,
+% (4) what it achieves / how you checked it, (5) why it matters.
+\begin{abstract}
+\todo{Problem: real observations of the Sun are images from one side plus
+models that live in scientific software; they are hard to experience as one
+three-dimensional object.}
+We present \project, a system that turns public solar observations into an
+interactive, explorable Sun on the desktop and in virtual reality.
+\todo{How: an offline Python pipeline builds per-date ``snapshots'' (EUV maps
+around the whole sphere, a PFSS model of the coronal field, traced field
+lines); a Godot renderer draws them in real time with custom shaders, adds
+the corona, the night sky and the planets at their true positions, and lets
+the user play through time.}
+\todo{Results: frame rate in VR, accuracy checks (tracer, ephemeris).}
+\todo{Why it matters: teaching / outreach / quick look for scientists.}
+\end{abstract}
+
+% ---------------------------------------------------------------- classification
+% Pick 2-4 concepts at https://dl.acm.org/ccs (the tool there also generates
+% the CCSXML block; the \ccsdesc lines alone are enough for this report).
+\ccsdesc[500]{Computing methodologies~Rendering}
+\ccsdesc[500]{Human-centered computing~Scientific visualization}
+\ccsdesc[300]{Computing methodologies~Virtual reality}
+\ccsdesc[100]{Applied computing~Astronomy}
+
+\keywords{solar visualization, virtual reality, real-time rendering, PFSS,
+coronal magnetic field, volume rendering, procedural noise}
+
+% ---------------------------------------------------------------- teaser
+% The image a reader sees first: the most striking honest picture of the
+% system. One sentence of caption says what it is, a second what to notice.
+\begin{teaserfigure}
+  \centering
+  \begin{subfigure}{0.495\textwidth}
+    \includegraphics[width=\linewidth]{figures/teaser_closeup}
+  \end{subfigure}\hfill
+  \begin{subfigure}{0.495\textwidth}
+    \includegraphics[width=\linewidth]{figures/teaser_system}
+  \end{subfigure}
+  \caption{The Sun on 6 September 2017, the day of the largest flare of solar
+  cycle 24, in \project. Left: extreme-ultraviolet surface maps wrapped
+  around the whole sphere, magnetic field lines from a potential-field model,
+  and the corona. Right: the same Sun among the planets at their true
+  directions on that date, in front of a real star map.}
+  \Description{Two renderings: a glowing orange Sun with arcs of field lines,
+  and a wider view of the Sun with the orbits of the planets around it.}
+  \label{fig:teaser}
+\end{teaserfigure}
+
+\maketitle
+
+% ---------------------------------------------------------------- body
+\input{sections/01-introduction}
+\input{sections/02-related-work}
+\input{sections/03-overview}
+\input{sections/04-pipeline}
+\input{sections/05-rendering}
+\input{sections/06-interaction}
+\input{sections/07-results}
+\input{sections/08-limitations}
+\input{sections/09-conclusion}
+
+\begin{acks}
+\todo{Thank your supervisor. Data credits (keep): SDO data courtesy of
+NASA/SDO and the AIA and HMI science teams; GONG data from NSO/GONG; Solar
+Orbiter EUI data courtesy of ESA \& NASA and the EUI consortium; the star map
+from NASA/Goddard Space Flight Center Scientific Visualization
+Studio~\cite{svs_starmap} with Gaia data from ESA/Gaia/DPAC; star positions
+from the HYG database~\cite{hyg}.}
+\end{acks}
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+
+% ---------------------------------------------------------------- appendix
+\appendix
+\input{sections/appendix-handover}
+
+\end{document}

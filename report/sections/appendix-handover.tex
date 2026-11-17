@@ -1,0 +1,119 @@
+%% ============================================================ APPENDIX: HANDOVER
+%% For the person who continues the project. Factual and short: where things
+%% are, how to run and check them, where to start reading. The two documents
+%% in docs/ hold the detail; this appendix is the map that points into them.
+%% Keep it in sync with the repository before handing in (the map below was
+%% written from the file list in November 2026).
+
+\section{Finding Your Way Into the Project}
+\label{app:handover}
+
+The source code, the shipped snapshots and two longer documents are in the
+repository \todo{URL or archive}. \file{docs/HOW_IT_WORKS.md} explains the
+system file by file and follows data through it;
+\file{docs/GRAPHICS_GUIDE.md} explains every shader line by line, with the
+computer-graphics idea behind each part.
+
+\subsection{Repository map}
+
+\begin{figure}[t]
+\small
+\dirtree{%
+.1 sun-viewer/.
+.2 project.godot \DTcomment{Godot project (4.7)}.
+.2 scenes/main.tscn \DTcomment{the one scene}.
+.2 scripts/.
+.3 main.gd \DTcomment{the app: time, playback, options}.
+.3 data/ \DTcomment{reading snapshots, running Python}.
+.3 physics/ \DTcomment{field lines, interactive tracer}.
+.3 render/ \DTcomment{the Sun and all it carries}.
+.3 rigs/ \DTcomment{desktop and VR input, cameras}.
+.3 ui/ \DTcomment{the panel and its texts}.
+.2 shaders/ \DTcomment{one shader per visible layer}.
+.2 python/.
+.3 build\_snapshot.py \DTcomment{pipeline entry point}.
+.3 sunpipe/ \DTcomment{one module per pipeline stage}.
+.3 validate\_snapshot.py, compare\_holefill.py \DTcomment{checks}.
+.2 data/snapshots/ \DTcomment{shipped snapshots (Git LFS)}.
+.2 assets/ \DTcomment{colour tables, star map, star catalogue}.
+.2 tests/ \DTcomment{headless Godot checks}.
+.2 docs/ \DTcomment{HOW\_IT\_WORKS, GRAPHICS\_GUIDE}.
+}
+\caption{Top level of the repository.}
+\Description{A directory tree of the project.}
+\label{fig:tree}
+\end{figure}
+
+\begin{table*}[t]
+  \caption{Where the main parts live. Pipeline modules are in \texttt{python/sunpipe/},
+  viewer scripts in \texttt{scripts/}; shaders are named after the layer they draw.}
+  \label{tab:files}
+  \small
+  % >{\raggedright...}: ragged right, so long file names are not spread apart
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.2\textwidth}>{\raggedright\arraybackslash}p{0.26\textwidth}@{\hspace{0.03\textwidth}}>{\raggedright\arraybackslash}p{0.21\textwidth}>{\raggedright\arraybackslash}p{0.26\textwidth}@{}}
+    \toprule
+    \multicolumn{2}{@{}l}{\emph{Pipeline} (Python)} & \multicolumn{2}{l@{}}{\emph{Viewer} (GDScript)} \\
+    \cmidrule(r{0.02\textwidth}){1-2}\cmidrule{3-4}
+    \file{config.py} & every tunable number &
+      \file{main.gd} & the app: time, playback, options \\
+    \file{fetch.py} & downloads, cache, retries, fallbacks &
+      \file{data/snapshot.gd} & one snapshot; its arrays as textures \\
+    \file{solo.py}, \file{stereo.py} & extra observers (Solar Orbiter, STEREO-A) &
+      \file{data/snapshot_library.gd} & finding and loading snapshots \\
+    \file{magnetogram.py} & synoptic map $\rightarrow$ PFSS boundary &
+      \file{data/pipeline_runner.gd} & running the Python pipeline \\
+    \file{pfss_model.py} & PFSS solve, B sampling, coarse B grid &
+      \file{render/sun_system.gd} & the Sun's node tree, layers, transitions, picking \\
+    \file{fieldlines.py} & seeding, tracing, open/closed map &
+      \file{render/ribbon_mesh.gd} & field-line ribbon meshes \\
+    \file{euv.py} & EUV images $\rightarrow$ whole-sphere map &
+      \file{render/current_sheet_mesh.gd} & current sheet by marching squares \\
+    \file{holefill.py} & filling the never-seen polar cap &
+      \file{render/ephemeris.gd}, \file{celestial.gd} & planet positions, sky frame, planets \\
+    \file{grids.py} & map projections (CEA, plate carr\'ee) &
+      \file{render/star_field.gd}, \file{plasma_flow.gd} & catalogue stars; moving plasma \\
+    \file{export.py} & writing a snapshot folder &
+      \file{physics/field_grid.gd} & interactive tracer (trilinear + RK4) \\
+    \file{progress.py} & progress lines read by Godot &
+      \file{ui/control_panel.gd}, \file{layer_info.gd} & the panel; every text the public reads \\
+    & & \file{rigs/desktop_rig.gd}, \file{xr_rig.gd} & mouse and orbit camera; VR controllers \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\subsection{Running and checking}
+
+\paragraph{Viewer.} Open the project in Godot 4.7 and press Play; with an
+OpenXR runtime and a headset it starts in VR. Command-line options for
+reproducible figures are listed at the top of \file{scripts/main.gd}, e.g.
+\begin{lstlisting}[language=bash]
+godot --path . -- --desktop --snapshot=20170906T0000 \
+      --no-panel --screenshot=fig.png
+\end{lstlisting}
+
+\paragraph{Pipeline.} Install the packages listed in
+\file{python/requirements.txt} into a virtual environment in
+\file{python/.venv}, then run, for example,
+\begin{lstlisting}[language=bash]
+python python/build_snapshot.py --start 2017-09-03T00:00 \
+       --count 8 --step-hours 24 --out data/snapshots
+\end{lstlisting}
+
+\paragraph{Checks.} The first command checks a built snapshot; the
+others compare the viewer's field-line tracer with the pipeline's lines and
+the sky and planets with the snapshots' Earth direction:
+\begin{lstlisting}[language=bash]
+python python/validate_snapshot.py data/snapshots/20170906T0000
+godot --headless --path . -s tests/test_tracer.gd
+godot --headless --path . -s tests/test_celestial.gd
+\end{lstlisting}
+
+\subsection{Where to start reading}
+\todo{Adapt to your own experience of the code. A suggested order:}
+(1)~\file{docs/HOW_IT_WORKS.md}, sections 1--2 (the big picture and the
+snapshot format); (2)~\file{scripts/render/sun_system.gd}, its header comment
+and \file{_ready()}; (3)~\file{shaders/sun_surface.gdshader} with part B
+of \file{docs/GRAPHICS_GUIDE.md}; (4)~\file{python/build_snapshot.py}, then
+the \file{sunpipe} module of the stage you want to change. Section~7 of
+\file{HOW_IT_WORKS.md} lists, for common changes, which file to edit and
+what must stay the same.
