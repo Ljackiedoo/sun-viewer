@@ -122,6 +122,10 @@ func load_data() -> void:
 		if img == null:
 			load_error = "missing " + str(meta["file"])
 			return
+		# Mipmaps: the surface shader filters the layers by distance (in VR the
+		# head never keeps still, and unfiltered minification sparkles). On the
+		# worker thread, so it costs the main thread nothing.
+		img.generate_mipmaps()
 		images[layer] = img
 	lines = FieldLineSet.from_files(dir, manifest["fieldlines"])
 	grid = FieldGrid.from_npy(Npy.load_file(dir.path_join(manifest["field_grid"]["file"])),
@@ -143,7 +147,7 @@ func create_textures(layers: Array = []) -> void:
 ## surface images in RAM, two of them on the GPU, plus lines, grid and meshes.
 func memory_estimate_mb() -> float:
 	var size: Array = manifest.get("euv", {}).get("texture_size", [2048, 1024])
-	var layer_mb := float(size[0]) * float(size[1]) * 2.0 / 1.0e6
+	var layer_mb := float(size[0]) * float(size[1]) * 2.0 * 4.0 / 3.0 / 1.0e6   # with mipmaps
 	return 3.0 * layer_mb + 2.0 * layer_mb + 15.0
 
 

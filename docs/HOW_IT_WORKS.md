@@ -398,17 +398,18 @@ panel listens and updates itself; nothing reaches into the panel from outside.
 tree, built in `_ready`:
 
 ```
-SunSystem              scale: metres per solar radius (0.3 m); the rigs move/turn this node
+SunSystem              scale: metres per solar radius (0.3 m desktop, 0.5 m VR); the rigs move/turn this node
 └── Orientation        turns the Sun so the side facing Earth on that date faces +Z
     └── Carrington     swaps axes: Carrington z (solar north) becomes Godot's "up"
         ├── Surface          unit sphere, sun_surface.gdshader
-        ├── Clouds           sphere r = 1.015, sun_clouds.gdshader
-        ├── Chromosphere     sphere r = 1.025, chromosphere.gdshader
-        ├── Corona           sphere r = 6 seen from inside, corona.gdshader
+        ├── Atmosphere       sphere r = 1.3, sun_atmosphere.gdshader (ray-marched glow)
+        ├── Chromosphere     sphere r = 1.025, chromosphere.gdshader (when there is no atmosphere)
+        ├── Corona           sphere r = 4.6 seen from inside, corona.gdshader
         ├── SourceSurface    sphere r = 2.5, source_surface.gdshader (off by default)
         ├── CurrentSheet(+Prev)   current_sheet.gdshader
         ├── FieldLines(+Prev)     ribbons, field_ribbon.gdshader
         ├── SeedLines        lines traced where the user clicked
+        ├── PlasmaFlow       solar wind and coronal rain, GPU particles along the lines (plasma_flow.gd)
         ├── Regions          region labels (regions.gd)
         └── RotationAxis     shown with the grid
 ├── EarthMarker        the arrow towards Earth
@@ -440,7 +441,8 @@ What `SunSystem` does, grouped:
   `_apply_surface_layer`, which feeds the chosen layer's texture and colour
   scale to the surface shader.
 - **Style, quality, picture.** `set_style` (Explore / Science), `set_quality`
-  (Powerful / Performance) and the user's Picture sliders (`picture`,
+  (Powerful / Performance; remembered in `user://settings.cfg`, and on the
+  first run Performance on integrated graphics) and the user's Picture sliders (`picture`,
   `PictureSettings`) end in `_apply_style` and `_apply_depth`, which set shader
   parameters. Many small `set_…` functions switch single layers on and off.
 - **Field-line meshes.** Building ribbons for 1 450 lines takes ~150 ms, too
@@ -463,20 +465,33 @@ point.
 
 | Shader | Draws | Main ideas |
 |---|---|---|
-| `sun_surface` | the Sun's surface | data → colour scale; Explore: HDR boost of the brightest regions, a soft top of the colour scale so they keep detail, relief from the data's gradient (bump mapping), animated plasma detail from noise, parallax depth (ray march into a height field), limb brightening, cloud shadows; Science: the data through its colour table, nothing added |
-| `sun_clouds` | bright 171 Å structures floating above | real geometry slightly above the surface: moves against it when you move (true depth in VR) |
-| `chromosphere` | a soft glowing edge | only visible at grazing angles, flickering noise |
-| `corona` | the glow around the Sun | for each view ray: closest distance *b* to the Sun's centre, light falling off with *b*, brighter above closed field and along the current sheet |
+| `sun_surface` | the Sun's surface | data → colour scale; Explore: three channels (304/171/193 Å) with a colour temperature, a tone curve, multi-scale detail enhancement, bicubic sampling close up, HDR boost of the brightest regions, a soft top of the colour scale so they keep detail, relief from the data's gradient (bump mapping, lit from a fixed direction in the room), animated plasma detail from noise, parallax depth (ray march into a height field, per eye), limb brightening; Science: the data through its colour table, nothing added. Mipmapped textures read with `textureGrad` |
+| `sun_atmosphere` | the hot gas above the surface, prominences | volume ray march through a shell r = 1…1.3: the 171 Å image as optically thin emission, exp(−h/H) with H growing with brightness; prominences as glowing and absorbing sheets on the magnetogram's polarity inversion lines (dark filaments on the disc, red at the limb) |
+| `chromosphere` | a soft glowing edge | only visible at grazing angles, flickering noise; used when the atmosphere is not shown |
+| `corona` | the white-light corona | volume ray march to 4.5 R☉: Baumbach electron density × sunlight, helmet streamers over closed field, stalks along the current sheet, dark coronal holes, radial striations |
+| `plasma_flow`, `plasma_dot` | solar wind, coronal rain | GPU particles that ride the snapshot's field lines (paths in a float texture); soft dots ≥ 1.6 px |
 | `field_ribbon` | field lines | ribbons turned towards the camera in the vertex shader; bright core + soft halo; additive blending; pulses along B |
 | `current_sheet` | the heliospheric current sheet | thin glowing layer, brighter seen edge-on |
 | `source_surface` | the source surface | Br at r = 2.5, red/blue |
-| `sky` | the night sky | each background pixel's direction turned into right ascension and declination: a real star map (equirectangular texture) or procedural stars, Milky Way and galaxies |
+| `sky` | the night sky (on a sphere around the camera, `SkyDome` in main.gd, not an environment sky: that made Godot build unused reflection maps, which failed on some AMD GPUs) | each background pixel's direction turned into right ascension and declination: a real star map (equirectangular texture, its point stars clipped away when the catalogue stars are drawn) or procedural Milky Way and galaxies |
+| `stars` | the ~26 000 brightest stars | one tiny square per star, sized in pixels in the vertex shader: crisp points at any resolution (`star_field.gd`) |
 | `planet`, `planet_ring`, `orbit` | planets, Saturn's rings, orbits | lit from the Sun by hand (Lambert); rings cut out of a square; orbit lines fade near the eyes |
-| `floor_grid` | VR floor | — |
-| `noise.gdshaderinc` | shared noise functions | gradient noise used by surface, clouds, chromosphere |
+| `floor_grid` | VR floor | a patch of grid under the user's feet, fading within ~2 m |
+| `noise.gdshaderinc` | shared noise functions | gradient noise used by surface, atmosphere, chromosphere, corona |
+
+**Stereo (VR).** A headset draws both eyes in one pass (multiview). In
+Godot, `VIEW_MATRIX`, `MODELVIEW_MATRIX` and `CAMERA_POSITION_WORLD` then
+belong to the centre of the head for *both* eyes; only the projection and
+`EYE_OFFSET` differ. Anything computed per pixel from the viewer's position
+(the parallax depth, the atmosphere and corona ray marches, the ribbons'
+orientation) must start from the eye being drawn,
+`(INV_VIEW_MATRIX * vec4(EYE_OFFSET, 1.0)).xyz`, or both eyes get the same
+image and the depth reads as flat paint on a ball. `--stereo` renders both
+eyes side by side through Godot's MobileVR interface (the same multiview
+path) to check this without a headset; `--screenshot` saves left | right.
 
 **Drawing order** matters for transparent layers. It is fixed with
-`render_priority`: corona (−1) first, then clouds (0), chromosphere and source
+`render_priority`: stars (−2) and corona (−1) first, then the atmosphere (0), chromosphere and source
 surface (1), field lines and label boxes (2), label texts (3, 4). Glow (bloom) and tone
 mapping are set in `main.gd → _apply_environment`: Explore uses ACES tone
 mapping and bloom; Science uses linear tone mapping and no bloom, so colours
@@ -532,7 +547,17 @@ match the colour tables exactly.
   SVS's *Deep Star Maps 2020*: `python/make_sky_texture.py` reads the HDR
   `.exr`, scales it so the brightest stars reach white and saves it as an sRGB
   JPEG; Godot stores it compressed on the GPU (22 MB with mipmaps). On
-  Performance the procedural sky is used instead (no texture).
+  Performance on a standalone headset the procedural sky is used instead (no
+  texture); on a PC the map stays, as it costs less GPU time per pixel.
+- **The stars** themselves are drawn from a catalogue, not the map: at 23
+  texels per degree the map's stars are blobs a few headset pixels wide that
+  swim as the head moves. `python/make_star_catalog.py` turns the HYG
+  database (CC BY-SA 4.0) into `assets/sky/stars.npy` (position, magnitude,
+  colour from B−V; magnitude ≤ 7.5); `star_field.gd` makes one tiny square
+  per star, which `stars.gdshader` keeps one to two pixels wide. The sky
+  shader then removes the map's own point stars (each pixel clipped to just
+  above a blurred copy) and keeps the Milky Way's unresolved glow. In an
+  export, include `*.npy` in the export filter.
 
 ### 4.7 The interface: `scripts/ui/` and `scripts/rigs/`
 
@@ -554,7 +579,12 @@ match the colour tables exactly.
   so the wording stays consistent.
 - **Rigs.** `desktop_rig.gd`: orbit camera (right-drag, wheel), the panel as a
   2-D overlay, keyboard shortcuts. `xr_rig.gd`: two VR controllers with laser
-  pointers; grab the Sun to move/turn it, both hands to scale. The panel is
+  pointers; grab the Sun to move/turn it, both hands to scale (a short
+  vibration when you grab or trace a line). In VR the Sun starts huge, 3.6 m
+  across with its surface 2.6 m away (`SUN_HOME_XR`): you stand inside its
+  corona, field lines arch over you. The Earth arrow is hidden (you stand
+  where Earth is). `sun_sound.gd` plays an artist's rumble from the Sun's
+  centre in 3-D (generated at startup; space is silent). The panel is
   the same `ControlPanel`, rendered into a texture on a quad
   (`world_panel.gd`); the laser pointer is converted into mouse events, so the
   whole panel works in VR unchanged. This is also why the panel avoids popups
@@ -692,7 +722,9 @@ match the colour tables exactly.
 - **AIA brightness** is corrected for exposure time, not for the instrument's
   slow degradation (use `aiapy` for quantitative comparisons across years).
 - **Explore style** adds decoration (palette, glow, relief, noise detail,
-  clouds, corona rays). Science style shows only the data.
+  glowing atmosphere, prominences (placed on inversion lines, not observed
+  off the limb), the corona's shape (a model from PFSS, not images), the
+  moving plasma). Science style shows only the data.
 
 ---
 

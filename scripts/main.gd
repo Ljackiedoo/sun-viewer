@@ -6,6 +6,7 @@ extends Node3D
 ## Command line (after `--`):
 ##   --desktop               never try OpenXR
 ##   --xr-rig                use the VR rig even without a headset (debugging)
+##   --stereo                VR rig, both eyes side by side via MobileVR (multiview, debugging)
 ##   --screenshot=<file>     save a frame once the first snapshot is shown, then quit
 ##   --snapshot=<id>         start at this snapshot (e.g. 20170906T1200)
 ## View options, handy for reproducible figures:
@@ -15,10 +16,11 @@ extends Node3D
 ##   --seeds=lon,lat;...     trace field lines from these Carrington positions (deg)
 ##   --no-lines              hide the PFSS field lines
 ##   --style=science         Science style (default: explore)
-##   --quality=performance   for standalone headsets / integrated GPUs (default: powerful)
+##   --quality=performance   for standalone headsets / integrated GPUs (default: the last choice;
+##                           first run: performance on integrated graphics, else powerful)
 ##   --no-animate            no pulses / shimmer / flow
 ##   --no-corona --no-sheet  hide the corona glow / the current sheet
-##   --no-clouds --no-depth  hide the cloud layer / the parallax depth
+##   --no-clouds --no-depth  hide the glowing atmosphere / the parallax depth
 ##   --no-panel              hide the desktop panel (clean figures)
 ##   --picture=glow:0,contrast:1   picture settings for this run (not saved; keys in picture_settings.gd)
 ##   --synthetic             show regions filled by texture synthesis
@@ -38,22 +40,37 @@ signal play_time_changed(unix_time: float)
 
 const XR_RIG := preload("res://scripts/rigs/xr_rig.gd")
 const DESKTOP_RIG := preload("res://scripts/rigs/desktop_rig.gd")
+const StarField := preload("res://scripts/render/star_field.gd")
 
-## Where the Sun sits in the room at start / on reset.
+## Where the Sun sits in the room at start / on reset (desktop: the orbit
+## camera frames it).
 const SUN_HOME := Transform3D(Basis.IDENTITY, Vector3(0, 1.35, -1.6))
+## In VR the Sun starts huge: 3.6 m across, its centre 4.4 m in front of you
+## and above eye level, about 50 degrees of your view, its surface 2.6 m
+## away. You stand inside its corona and within reach of its field lines,
+## which arch over you, and the solar wind streams past (a small ball close
+## by reads as a model on a table). Grab it with both hands to scale it down.
+const SUN_HOME_XR := Transform3D(Basis.IDENTITY, Vector3(0, 2.1, -4.4))
+const XR_METRES_PER_RSUN := 1.8
 ## The real night sky (NASA SVS Deep Star Maps 2020; python/make_sky_texture.py).
 const SKY_MAP := "res://assets/sky/starmap_8k.jpg"
+const SKY_SHADER := preload("res://shaders/sky.gdshader")
+const SKY_DISTANCE := 2500.0            ## metres: the sky dome, behind the stars (1500 m), inside the cameras' far plane
+## Settings that are not about the picture (the graphics quality), kept between sessions.
+const SETTINGS := "user://settings.cfg"
 
 @onready var sun: SunSystem = $SunSystem
 @onready var library: SnapshotLibrary = $SnapshotLibrary
 @onready var runner: PipelineRunner = $PipelineRunner
 @onready var environment: Environment = $WorldEnvironment.environment
 @onready var floor_grid: MeshInstance3D = $Floor
-@onready var _sky_mat: ShaderMaterial = environment.sky.sky_material
+var _sky_mat: ShaderMaterial
+var sky_dome: MeshInstance3D            ## the night sky, a sphere around the camera (sky.gdshader)
 
 var current_index := -1
 var playing := false
 var sky_map := false                    ## the real star map is shown (else the procedural sky)
+var stars: MeshInstance3D               ## StarField: the real stars as crisp points
 var rig: Node3D
 
 ## Continuous playback: solar time runs at `play_rate` days per second and
@@ -87,7 +104,6 @@ func _ready() -> void:
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		_args[kv[0]] = kv[1] if kv.size() > 1 else ""
 
-	sun.transform = SUN_HOME.scaled_local(Vector3.ONE * sun.metres_per_rsun)
 	library.snapshot_loaded.connect(_on_snapshot_loaded)
 	library.snapshot_failed.connect(func(s, why): push_warning("Snapshot %s failed: %s" % [s.id, why]))
 	library.library_changed.connect(_on_library_changed)
@@ -97,11 +113,21 @@ func _ready() -> void:
 	sun.settings_changed.connect(_apply_environment)
 	sun.prebuilt.connect(_on_prebuilt)
 	sun.meshes_invalidated.connect(_on_meshes_invalidated)
+	_build_sky_dome()
+	stars = StarField.new()
+	add_child(stars)
+	_sky_mat.set_shader_parameter("catalog_stars", stars.count > 0)
 	_apply_view_args()          # before the rig builds its panel, so the panel shows this state
 	rig = _create_rig()
+	if rig.name == "XRRig":
+		# In VR you stand where Earth is: the arrow would point at your face and
+		# sit in the middle of the Sun. The panel can bring it back.
+		sun.earth_marker.visible = false
 	add_child(rig)
-	# The floor grid is a comfort aid in VR; on the desktop it only clutters.
-	floor_grid.visible = rig.name == "XRRig"
+	reset_sun()
+	# The floor grid is a comfort aid in VR (a patch of ground under your feet
+	# that follows you); on the desktop it only clutters.
+	floor_grid.visible = in_vr()
 	_apply_environment()
 	if _args.has("play"):
 		set_playing.call_deferred(true)
@@ -114,6 +140,23 @@ func _ready() -> void:
 
 
 func _create_rig() -> Node3D:
+	if _args.has("stereo"):
+		# Debugging: render both eyes side by side through Godot's built-in
+		# MobileVR interface. It uses the same multiview path as a headset
+		# (one pass, two views, per-eye EYE_OFFSET), so stereo depth can be
+		# checked in screenshots without one. No lens distortion.
+		var mvr := XRServer.find_interface("Native mobile")
+		if mvr != null:
+			mvr.k1 = 0.0
+			mvr.k2 = 0.0
+			mvr.eye_height = 1.6
+			mvr.iod = 6.4
+			if mvr.initialize():
+				XRServer.primary_interface = mvr
+				get_viewport().use_xr = true
+				print("Stereo debug view (MobileVR, multiview)")
+				return XR_RIG.new(self)
+		push_warning("--stereo: MobileVR interface not available")
 	if _args.has("xr-rig"):
 		return XR_RIG.new(self)     # debugging: VR rig without a headset (camera at the origin)
 	if not _args.has("desktop"):
@@ -298,7 +341,12 @@ func _process(delta: float) -> void:
 	if playing and prepared:
 		_advance_playback(delta)
 	# The sky turns with the Sun (snapshot changes, playback, the user moving it).
-	_sky_mat.set_shader_parameter("world_to_icrs", sun.sky_basis())
+	var to_icrs := sun.sky_basis()
+	_sky_mat.set_shader_parameter("world_to_icrs", to_icrs)
+	var cam := get_viewport().get_camera_3d()
+	if cam != null:
+		stars.place(to_icrs.transposed(), cam.global_position)
+		sky_dome.global_position = cam.global_position
 	if _args.has("stats"):
 		_stats_clock += delta
 		if _stats_clock >= 1.0:
@@ -368,10 +416,12 @@ func _on_snapshot_loaded(s: Snapshot) -> void:
 func _apply_view_args() -> void:
 	if _args.get("style", "") == "science":
 		sun.set_style(SunSystem.Style.SCIENCE)
-	if _args.get("quality", "") == "performance":
-		sun.set_quality(SunSystem.Quality.PERFORMANCE)
-	var powerful := sun.quality == SunSystem.Quality.POWERFUL
-	set_sky_map(_args.get("sky", "map" if powerful else "simple") == "map")
+	var q := _saved_quality()
+	if _args.has("quality"):
+		q = SunSystem.Quality.PERFORMANCE if _args["quality"] == "performance" else SunSystem.Quality.POWERFUL
+	if q != sun.quality:
+		sun.set_quality(q)
+	set_sky_map(_args.get("sky", "map" if _default_sky_map(q) else "simple") == "map")
 	if _args.has("no-planets"):
 		sun.set_planets(false)
 	if _args.has("no-sky-names"):
@@ -430,28 +480,44 @@ func _on_snapshot_built(dir: String) -> void:
 
 # ------------------------------------------------------------------ misc
 
-## Post-processing per style: Explore glows (HDR bloom, filmic ACES tone
-## mapping); Science shows colour tables exactly (linear, no bloom).
-## Glow is costly on standalone headsets, so Performance turns it down.
-## The user's Picture settings scale exposure, glow and colour strength.
+## Post-processing per style. Explore: HDR bloom and AgX tone mapping, which
+## rolls bright, saturated colours off gracefully towards white instead of
+## bleaching them (ACES turns the orange Sun yellow-white at the top), so
+## active regions keep their colour and structure. The bloom mixes a little of
+## a wide, soft blur into the picture (energy-conserving, like the scatter of
+## light in an eye or a lens) rather than adding a halo on top. Science shows
+## colour tables exactly (linear, no bloom). Glow is costly on standalone
+## headsets, so Performance turns it down. The user's Picture settings scale
+## exposure, glow and colour strength.
 func _apply_environment() -> void:
 	var explore := sun.style == SunSystem.Style.EXPLORE
 	var powerful := sun.quality == SunSystem.Quality.POWERFUL
 	var pic := sun.picture
 	environment.glow_enabled = explore and pic.value("glow") > 0.0
-	environment.glow_intensity = (0.7 if powerful else 0.5) * pic.value("glow")
+	environment.glow_blend_mode = Environment.GLOW_BLEND_MODE_MIX
+	environment.glow_mix = (0.14 if powerful else 0.09) * pic.value("glow")
+	environment.glow_intensity = 1.0
 	environment.glow_strength = 1.0
-	environment.glow_bloom = 0.03
-	environment.glow_hdr_threshold = 1.0
-	environment.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
+	environment.glow_bloom = 0.0
+	environment.glow_hdr_threshold = 0.8
+	environment.glow_hdr_scale = 2.0
+	environment.glow_normalized = true
 	for i in 7:
-		environment.set_glow_level(i, [0.0, 0.6, 1.0, 1.0, 0.8, 0.6 if powerful else 0.0, 0.0][i])
-	environment.tonemap_mode = Environment.TONE_MAPPER_ACES if explore else Environment.TONE_MAPPER_LINEAR
-	environment.tonemap_exposure = pic.value("brightness")
+		environment.set_glow_level(i, [0.0, 0.25, 0.55, 0.9, 1.0, 0.8 if powerful else 0.0, 0.5 if powerful else 0.0][i])
+	environment.tonemap_mode = Environment.TONE_MAPPER_AGX if explore else Environment.TONE_MAPPER_LINEAR
+	environment.tonemap_agx_white = 10.0
+	environment.tonemap_agx_contrast = 1.65
+	environment.tonemap_exposure = pic.value("brightness") * (1.55 if explore else 1.0)
 	# Colour strength only in Explore: Science shows its colour tables unchanged.
-	environment.adjustment_enabled = explore and not is_equal_approx(pic.value("saturation"), 1.0)
-	environment.adjustment_saturation = pic.value("saturation")
+	# AgX desaturates towards white more than ACES; Explore gives a little back.
+	environment.adjustment_enabled = explore
+	environment.adjustment_saturation = pic.value("saturation") * (1.5 if explore else 1.0)
 	_sky_mat.set_shader_parameter("brightness", pic.value("sky"))
+	stars.set_brightness(pic.value("sky"))
+	# In VR the render resolution is the one the OpenXR runtime asks for (set
+	# it in the Meta Quest Link app / SteamVR). Scaling it here (scaling_3d_scale)
+	# or foveated shading (VRS_XR) left a headset black over Quest Link in
+	# Godot 4.7, so neither is used.
 	get_viewport().msaa_3d = Viewport.MSAA_4X if powerful else Viewport.MSAA_2X
 	view_changed.emit()
 
@@ -460,11 +526,34 @@ func set_style(s: SunSystem.Style) -> void:
 	sun.set_style(s)
 
 
-## Performance also switches to the procedural sky (the star map is a 22 MB
-## texture); the Settings panel can change that afterwards.
+## The choice is remembered. On a standalone headset Performance also
+## switches to the procedural sky (the star map is a 22 MB texture); on a
+## PC the map stays, as it is much cheaper to draw than the procedural sky.
 func set_quality(q: SunSystem.Quality) -> void:
 	sun.set_quality(q)
-	set_sky_map(q == SunSystem.Quality.POWERFUL)
+	set_sky_map(_default_sky_map(q))
+	var cfg := ConfigFile.new()
+	cfg.load(SETTINGS)
+	cfg.set_value("app", "quality", int(q))
+	cfg.save(SETTINGS)
+
+
+## The quality chosen last time; on the first run, Performance on integrated
+## graphics (thin laptops, handhelds), Powerful otherwise.
+func _saved_quality() -> SunSystem.Quality:
+	var cfg := ConfigFile.new()
+	if cfg.load(SETTINGS) == OK and cfg.has_section_key("app", "quality"):
+		return SunSystem.Quality.PERFORMANCE if int(cfg.get_value("app", "quality")) == SunSystem.Quality.PERFORMANCE else SunSystem.Quality.POWERFUL
+	if RenderingServer.get_video_adapter_type() == RenderingDevice.DEVICE_TYPE_INTEGRATED_GPU:
+		print("Integrated graphics: starting on Performance quality")
+		return SunSystem.Quality.PERFORMANCE
+	return SunSystem.Quality.POWERFUL
+
+
+## The star map unless on Performance on a standalone headset (memory there
+## is short; on a PC the map costs less GPU time than the procedural sky).
+func _default_sky_map(q: SunSystem.Quality) -> bool:
+	return q == SunSystem.Quality.POWERFUL or not OS.has_feature("mobile")
 
 
 ## The real star map or the procedural sky. The map is loaded only when shown
@@ -476,8 +565,37 @@ func set_sky_map(on: bool) -> void:
 	view_changed.emit()
 
 
+## The sky as a big sphere seen from inside, following the camera (see sky.gdshader
+## for why not an environment sky). Drawn first, behind everything.
+func _build_sky_dome() -> void:
+	_sky_mat = ShaderMaterial.new()
+	_sky_mat.shader = SKY_SHADER
+	_sky_mat.render_priority = -100
+	var sphere := SphereMesh.new()
+	sphere.radius = SKY_DISTANCE
+	sphere.height = SKY_DISTANCE * 2.0
+	sphere.radial_segments = 64
+	sphere.rings = 32
+	sky_dome = MeshInstance3D.new()
+	sky_dome.name = "SkyDome"
+	sky_dome.mesh = sphere
+	sky_dome.material_override = _sky_mat
+	sky_dome.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	sky_dome.top_level = true
+	sky_dome.custom_aabb = AABB(Vector3.ONE * -1e5, Vector3.ONE * 2e5)
+	add_child(sky_dome)
+
+
 func reset_sun() -> void:
-	sun.transform = SUN_HOME.scaled_local(Vector3.ONE * sun.metres_per_rsun)
+	if in_vr():
+		sun.transform = SUN_HOME_XR.scaled_local(Vector3.ONE * XR_METRES_PER_RSUN)
+	else:
+		sun.transform = SUN_HOME.scaled_local(Vector3.ONE * sun.metres_per_rsun)
+
+
+## True with the VR rig (headset, or one of the debugging modes).
+func in_vr() -> bool:
+	return rig != null and rig.name == "XRRig"
 
 
 ## Turn the Sun smoothly so that a Carrington direction faces the viewer
@@ -516,6 +634,17 @@ func update_hover(origin: Vector3, direction: Vector3) -> Dictionary:
 
 func _save_screenshot() -> void:
 	var img := get_viewport().get_texture().get_image()
+	if get_viewport().use_xr and XRServer.primary_interface != null and XRServer.primary_interface.get_view_count() == 2:
+		# Multiview: the viewport texture is an array, one layer per eye. Save
+		# left | right side by side (cross your eyes the other way round: this
+		# is the parallel-viewing layout).
+		var rid := RenderingServer.viewport_get_texture(get_viewport().get_viewport_rid())
+		var left := RenderingServer.texture_2d_layer_get(rid, 0)
+		var right := RenderingServer.texture_2d_layer_get(rid, 1)
+		if left != null and right != null:
+			img = Image.create_empty(left.get_width() * 2, left.get_height(), false, left.get_format())
+			img.blit_rect(left, Rect2i(Vector2i.ZERO, left.get_size()), Vector2i.ZERO)
+			img.blit_rect(right, Rect2i(Vector2i.ZERO, right.get_size()), Vector2i(left.get_width(), 0))
 	var path: String = _args["screenshot"]
 	img.save_png(path)
 	print("Saved screenshot to ", path)

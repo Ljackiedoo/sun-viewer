@@ -50,11 +50,11 @@ func sample(p: Vector3) -> Vector3:
 	var j0 := clampi(int(floor(fs)), 0, n_s - 2)
 	var ts := fs - j0
 	var k0 := clampi(int(floor(fr)), 0, n_rho - 2)
-	var tr := fr - k0
+	var t_r := fr - k0
 
 	var out := Vector3.ZERO
 	for dk in 2:
-		var wr := tr if dk == 1 else 1.0 - tr
+		var wr := t_r if dk == 1 else 1.0 - t_r
 		for dj in 2:
 			var ws := ts if dj == 1 else 1.0 - ts
 			var row := ((k0 + dk) * n_s + (j0 + dj)) * n_phi

@@ -29,7 +29,7 @@ func _initialize() -> void:
 		if b - a < 10:
 			continue
 		var py := s.lines.points.slice(a, b)
-		var gd := s.grid.trace(py[py.size() / 2])
+		var gd := s.grid.trace(py[py.size() >> 1])
 		tested += 1
 		var worst := 0.0
 		for p in gd:
@@ -43,7 +43,7 @@ func _initialize() -> void:
 	deviations.sort()
 	print("traced %d lines, %.1f ms per line" % [tested, per_line])
 	print("max deviation from Python line (R_sun): median %.4f, 90th pct %.4f" % [
-			deviations[deviations.size() / 2], deviations[int(deviations.size() * 0.9)]])
+			deviations[deviations.size() >> 1], deviations[int(deviations.size() * 0.9)]])
 	print("open/closed agreement: %d / %d" % [lengths_ok, tested])
 	quit()
 

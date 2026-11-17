@@ -150,9 +150,11 @@ const FEATURES := {
 	"open": ["Open field", "Field lines that reach out into space. The solar wind flows along them."],
 	"current_sheet": ["Current sheet",
 		"Where the Sun's magnetic field changes direction. In reality it reaches far beyond Earth's orbit."],
-	"clouds": ["Bright clouds",
-		"The brightest loops (from the 171 Å image), drawn as a layer floating just above the "
-		+ "surface and casting shadows on it. Its height is chosen for the look."],
+	"clouds": ["Glowing atmosphere",
+		"The hot gas above the surface, as an ultraviolet telescope sees it: the light of every "
+		+ "bit of gas along the line of sight adds up. Built from the 171 Å image, it rises "
+		+ "higher above bright active regions and stands off the edge of the Sun. How high it "
+		+ "reaches is chosen for the look."],
 	"corona": ["Glow around the Sun",
 		"A picture of the faint outer corona, drawn from the magnetic model, not from images: "
 		+ "brighter above loops, darker above coronal holes. The real one can be seen only during "

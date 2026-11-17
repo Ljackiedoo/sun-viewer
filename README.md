@@ -37,6 +37,18 @@ arrays plus `manifest.json`.
 | left stick: walk, right stick: snap turn / fly up-down | Space: play/pause, ←/→: step in time |
 | left Y / menu: show the panel in front of you | Tab: hide panel, R: reset view |
 
+**On a light laptop** (integrated graphics, a Quest over Link): the viewer
+starts on *Performance* there by itself. What helps most, roughly in order:
+
+1. Run with Godot's lighter *Mobile* renderer: in the editor, *Project →
+   Project Settings*, turn on *Advanced Settings*, then *Editor → Run → Main
+   Run Args*: `--rendering-method mobile`. It looks nearly the same, and the
+   editor itself keeps Forward+.
+2. In the Meta Quest Link app (*Devices → Quest 2 → Graphics preferences*):
+   72 Hz and a lower render resolution; the viewer renders at what Link asks for.
+3. Plug the laptop in and set Windows to *Best performance*; close other apps
+   and turn off casting the headset view to the laptop.
+
 **New data:** *Get new data* in the panel runs the pipeline and adds the
 snapshots to the library (`%APPDATA%/Godot/app_userdata/SunViewer/snapshots`).
 Or from a terminal:
@@ -78,6 +90,14 @@ folder (`user://snapshots`); delete it afterwards if you don't want it there.
 `test_celestial.gd` checks that Earth from the ephemeris lies along the Earth
 arrow of every snapshot, i.e. that sky, planets and solar data agree.
 
+**Stereo without a headset:** `--stereo` renders both eyes side by side
+through Godot's MobileVR interface (the same multiview path a headset uses),
+so VR depth can be checked in a screenshot:
+
+```bash
+godot --path . -- --stereo --snapshot=20170906T0000 --no-panel --screenshot=stereo.png
+```
+
 ## Credits
 
 - Solar images: NASA/SDO and the AIA science team; Solar Orbiter EUI: ESA &
@@ -86,6 +106,9 @@ arrow of every snapshot, i.e. that sky, planets and solar data agree.
   *Deep Star Maps 2020* (https://svs.gsfc.nasa.gov/4851); Gaia DR2:
   ESA/Gaia/DPAC. Converted with `python/make_sky_texture.py` from
   `starmap_2020_8k.exr`.
+- Stars: the HYG database v4.1 (https://github.com/astronexus/HYG-Database),
+  CC BY-SA 4.0; `assets/sky/stars.npy` is derived from it (same licence),
+  converted with `python/make_star_catalog.py`.
 - Planet positions: JPL, *Approximate Positions of the Planets*
   (https://ssd.jpl.nasa.gov/planets/approx_pos.html); rotation poles: IAU WGCCRE
   (Archinal et al. 2011).

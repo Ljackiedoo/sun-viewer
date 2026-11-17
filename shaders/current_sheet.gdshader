@@ -11,6 +11,13 @@ uniform float fade = 1.0;
 uniform float flow_speed = 0.12;     // radial fractions per second
 uniform bool animate = true;
 
+
+// A NaN or infinity in one pixel would be smeared over the whole screen by
+// the bloom (some GPUs produce them where others do not): never output one.
+vec3 safe_color(vec3 c) {
+	return all(lessThan(abs(c), vec3(1e4))) ? c : vec3(0.0);
+}
+
 void fragment() {
 	// Clamp: interpolation can overshoot 1 slightly, and pow() of a negative base is NaN
 	// (which the bloom pass then smears over the whole screen).
@@ -23,5 +30,8 @@ void fragment() {
 	if (animate) {
 		bands = 0.75 + 0.25 * sin((y * 18.0 - TIME * flow_speed * 18.0) + UV.x * 1.3);
 	}
-	ALBEDO = color * a * min(edge_on, 2.5) * 0.2 * bands * intensity * fade;
+	// In VR the sheet can pass right through the viewer: fade it out close to
+	// the eye instead of filling the view with one blurry slab.
+	float near = smoothstep(0.3, 1.2, length(VERTEX));
+	ALBEDO = safe_color(color * a * min(edge_on, 2.5) * 0.2 * bands * intensity * fade * near);
 }

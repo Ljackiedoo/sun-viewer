@@ -87,7 +87,7 @@ render_mode unshaded, blend_add, depth_draw_never, cull_disabled;
 | `render_mode` | Meaning | Used here for |
 |---|---|---|
 | `unshaded` | no lighting: `ALBEDO` is the final colour | everything (the Sun is a light source; we do our own shading) |
-| `blend_mix` (default) | normal transparency: `new = src·α + old·(1−α)` | clouds, panel, source surface |
+| `blend_mix` (default) | normal transparency: `new = src·α + old·(1−α)` | panel, source surface |
 | `blend_add` | additive: `new = src + old` | glows, field lines, current sheet |
 | `cull_back` / `cull_front` / `cull_disabled` | skip triangles facing away / towards / none | spheres seen from outside / the corona seen from inside / thin sheets |
 | `depth_draw_never` | don't write to the depth buffer | transparent layers that must not hide each other |
@@ -103,7 +103,8 @@ Built-in variables you'll see:
 | `UV`, `COLOR`, `CUSTOM0` | vertex attributes | whatever the mesh stored |
 | `VIEW` | fragment() | unit vector from the pixel towards the camera (view space) |
 | `MODEL_MATRIX`, `VIEW_MATRIX`, `PROJECTION_MATRIX`, `MODELVIEW_MATRIX` | both | the transforms of A3 |
-| `CAMERA_POSITION_WORLD` | both | camera position in world space |
+| `CAMERA_POSITION_WORLD` | both | camera position in world space; in VR the centre of the head, the *same for both eyes* (E6) |
+| `EYE_OFFSET`, `INV_VIEW_MATRIX` | both | the eye being drawn, relative to that centre (view space; zero on a monitor), and view → world. The eye in world space: `(INV_VIEW_MATRIX * vec4(EYE_OFFSET, 1.0)).xyz` |
 | `TIME` | both | seconds since start (for animation) |
 | `ALBEDO`, `ALPHA` | fragment() output | colour, opacity |
 
@@ -405,22 +406,29 @@ each pixel, follow the view ray *into* an imaginary height field below the
 surface and use the texture coordinate where the ray hits it.
 
 ```glsl
+vec3 eye_world = (INV_VIEW_MATRIX * vec4(EYE_OFFSET, 1.0)).xyz;   // the eye being drawn (E6)
+vec3 cam = (inverse(MODEL_MATRIX) * vec4(eye_world, 1.0)).xyz;   // that eye in model space
 if (explore && depth_steps > 0 && t >= 0.0) {
-	vec3 cam = (inverse(MODEL_MATRIX) * vec4(CAMERA_POSITION_WORLD, 1.0)).xyz;   // camera in model space
-	vec3 v = normalize(cam - carrington_pos);                                    // towards the camera
+	vec3 v = normalize(cam - carrington_pos);                                    // towards the eye
 	float up = dot(v, p);                                   // its component along the normal
 	float scale = depth_scale * smoothstep(0.12, 0.6, up);  // less depth near the edge
 	vec2 shift = -vec2(dot(v, e_lon), dot(v, e_lat)) / max(up, 0.12) * scale;
 	vec2 full = vec2(shift.x / (TAU * max(cos(lat), 0.15)), -shift.y / PI);     // in texture units
 ```
 
-1. The camera is brought into **model space** (inverse of `MODEL_MATRIX`), so
-   the whole calculation happens in the Sun's own coordinates.
+1. The eye is brought into **model space** (inverse of `MODEL_MATRIX`), so
+   the whole calculation happens in the Sun's own coordinates. It must be the
+   eye being drawn, not `CAMERA_POSITION_WORLD`: in VR that is the centre of
+   the head for both eyes, and both would march the same ray, get the same
+   picture, and the depth would be invisible in stereo, the one place it is
+   for. The loop reads the texture with `textureGrad` (explicit derivatives,
+   B8): implicit derivatives inside a loop that different pixels leave at
+   different times are undefined in GLSL and show up as sparkling pixels.
 2. The view direction is split into its part **along the surface** (east,
    north) and its part **along the normal** (`up`).
 3. While the ray sinks one unit of depth, it moves sideways by
    (sideways part / up part) × depth: `shift` is that sideways distance at
-   full depth (`depth_scale`, 0.02 R☉). At grazing angles `up → 0` and the
+   full depth (`depth_scale`, 0.03 R☉). At grazing angles `up → 0` and the
    ray would travel very far, so `up` is limited and the depth fades out
    towards the edge.
 4. `full` converts the distance into texture coordinates. One unit of
@@ -483,11 +491,12 @@ reflections and ambient occlusion all march rays through some field.
 
 ```glsl
 vec2 tex_size = vec2(textureSize(data_tex, 0));
-vec2 duv = 1.0 / tex_size;                                       // one texel
-float k = relief * 6.0 * tex_size.x / 1024.0;
-float tx = level(uv + vec2(duv.x, 0.0)) - level(uv - vec2(duv.x, 0.0));   // east − west
-float ty = level(uv - vec2(0.0, duv.y)) - level(uv + vec2(0.0, duv.y));   // north − south
-vec3 grad = k * (tx / max(cos(lat), 0.15) * e_lon + ty * e_lat);
+// One texel, or one pixel's footprint if that is bigger (far away).
+vec2 duv = max(1.0 / tex_size, 0.5 * vec2(max(abs(gdx.x), abs(gdy.x)), max(abs(gdx.y), abs(gdy.y))));
+vec2 k = relief * 0.0736 / (2.0 * duv * vec2(TAU, PI));         // slope per radian
+float tx = level(uv + vec2(duv.x, 0.0), g) - level(uv - vec2(duv.x, 0.0), g);   // east − west
+float ty = level(uv - vec2(0.0, duv.y), g) - level(uv + vec2(0.0, duv.y), g);   // north − south
+vec3 grad = k.x * tx / max(cos(lat), 0.15) * e_lon + k.y * ty * e_lat;
 …
 vec3 n_bump = normalize(p - grad);
 ```
@@ -504,9 +513,17 @@ Details:
 - The east-west difference is divided by `cos(lat)`: a texel spans less
   distance on the surface near the poles, so the same difference means a
   steeper slope there.
-- `k` scales with the texture width so the relief looks the same on 2048- and
-  4096-wide (extra sharp) textures: a texel of the bigger texture is half as
-  wide.
+- Dividing by the step (`duv`, in radians via `TAU` and `PI`) makes `k·tx` a
+  real slope, so the relief looks the same on 2048- and 4096-wide (extra
+  sharp) textures and at any distance.
+- **Mipmaps and the footprint.** The layer textures have mipmaps (half-size
+  copies, generated when a snapshot loads), and `level` reads them with
+  `textureGrad(tex, uv, g.xy, g.zw)`, where `g` holds the uv derivatives of
+  the pixel (with the longitude wrap removed, as in C6). Far away, a pixel
+  covers several texels: without mipmaps it would pick one of them at
+  random, and the picture sparkles whenever the head moves, which in VR is
+  always. Taking the slope over the pixel's footprint instead of one texel
+  does the same for the relief.
 - `max(cos(lat), 0.15)` avoids dividing by zero at the pole.
 
 *Elsewhere:* game artists derive **normal maps** from height maps with exactly
@@ -515,6 +532,10 @@ renderers compute normals from height maps the same way; in image processing
 the same differences are the Sobel operator (edge detection).
 
 ### B9. Procedural noise: the "boiling plasma"
+
+*(Switched off by default since the detail enhancement of B13: real
+structure, brought out, looks better than invented granulation. The code
+stays, and `shimmer` turns it back on.)*
 
 At the closest view, one texel covers several pixels and the data looks soft.
 Small, animated detail is added from **noise**, generated on the fly (no
@@ -577,6 +598,13 @@ float plasma(vec3 p, float t) {
 The noise also gets a slope (finite differences again, three `plasma` calls),
 added to the relief normal, so the cells catch the light.
 
+**Octaves fade out below two pixels.** Noise finer than a pixel cannot be
+shown, only aliased: it turns into flicker as the view moves. `plasma` gets
+`fp = length(fwidth(p))`, the size of one pixel on the sphere, and blends each
+octave towards its average once its cells approach two pixels
+(`smoothstep(0.2, 0.45, freq * fp)`). This is the procedural equivalent of a
+mipmap.
+
 *Elsewhere:* procedural noise is everywhere: clouds and fire in games, marble
 and wood in film shaders (Perlin won a technical Oscar for it), terrain
 generation (Minecraft, No Man's Sky), water surfaces, camera shake, organic
@@ -591,45 +619,40 @@ best introductions.
 ### B10. Lighting by hand
 
 ```glsl
-vec3 n_v = normalize(to_view * n_bump);                 // bumped normal, in view space
-vec3 light = normalize(vec3(-0.45, 0.55, 0.7));          // fixed in VIEW space: upper left, towards you
-float shade = mix(1.0, 0.5 + 0.8 * max(dot(n_v, light), 0.0), clamp(relief, 0.0, 1.0));
-shade *= 1.0 - depth_darkening * pow(depth, 1.5);        // deep places are darker
+// light_world: a direction fixed in the room (up, a little left, towards you)
+vec3 lm = normalize(transpose(mat3(MODEL_MATRIX)) * light_world);   // into the Sun's frame
+vec3 l_loc = normalize(p + (lm - p * dot(lm, p)));    // tilted to at most 45° above this point's horizon
+float shade = clamp(1.0 + 1.1 * relief * (dot(n_bump, l_loc) - dot(p, l_loc)), 0.3, 1.8);
+shade *= 1.0 - depth_darkening * pow(depth, 1.5);     // deep places are darker
 ```
 
 - **Lambert's law**: diffuse light ∝ cos(angle between normal and light) =
-  `max(dot(n, l), 0)`. The `0.5 + 0.8 ·` keeps some light everywhere
-  (an ambient term) and allows slight over-brightening on lit slopes.
-- The light direction is constant **in view space**: it moves with the camera.
-  A real light would leave half the Sun in shadow; a "headlight" keeps relief
-  readable from every side, like a photographer's flash or a studio light
-  rig. Since the shader is `unshaded`, all lighting here is written by hand,
-  which gives full control.
+  `dot(n, l)`. Here only the *difference* between the bumped and the smooth
+  normal counts (`dot(n_bump, l) − dot(p, l)`): slopes facing the light get
+  brighter, slopes facing away darker, and the sphere as a whole is not
+  shaded at all. A real light would leave half the Sun dark; the Sun makes
+  its own light.
+- **Where the light comes from.** The light is fixed **in the room**
+  (`light_world`, world space). An earlier version fixed it to the camera.
+  On a monitor that is fine, but in VR the camera is your head: tilt your
+  head and the shading turned with it, which the brain reads as a pattern
+  on the glass, not as shape. A light that stays put while you move is what
+  real objects have. "From above" is also what the visual system assumes
+  when it guesses shape from shading.
+- `l_loc` brings the light down towards each point's horizon (its tangent
+  part `lm − p·(lm·p)` added to the normal), so relief reads everywhere on
+  the sphere, also on the side facing away from the light. Directly under
+  the light the tangent part is zero and there is no relief, as under a real
+  overhead lamp. `transpose` of a rotation matrix is its inverse; the scale
+  in `MODEL_MATRIX` goes away in `normalize`.
 - **Depth darkening** fakes **ambient occlusion**: the bottom of a valley
   receives less light from around it. `pow(depth, 1.5)` makes it subtle for
   shallow depths and strong for deep lanes.
 
-**Cloud shadows** are a one-sample shadow map:
-
-```glsl
-vec3 lm = normalize(transpose(to_view) * light);   // light direction back in model space
-float lup = max(dot(lm, p), 0.25);                 // how steeply the light comes in
-vec2 ls = vec2(dot(lm, e_lon), dot(lm, e_lat)) / lup * cloud_height;   // sideways offset to the cloud
-vec2 suv = uv + …;                                 // texture coordinate of that cloud point
-shade *= 1.0 - cloud_shadow * cloud_density(suv);
-```
-
-From the surface point, go towards the light until you reach the cloud layer's
-height (same geometry as the parallax shift, B7), and read the cloud density
-there. If there is a cloud, the point is in its shadow. `transpose` of a
-rotation matrix is its inverse, which brings the light from view space back
-into model space.
-
-*Elsewhere:* Lambert + ambient is the oldest lighting model in graphics and
-still the diffuse part of physically based shading. Screen-space ambient
-occlusion (SSAO) is in nearly every game. Shadow mapping in general (render
-depth from the light, compare) is the standard real-time shadow technique; for
-a thin layer at a known height, this single lookup is the special case.
+*Elsewhere:* Lambert is the oldest lighting model in graphics and still the
+diffuse part of physically based shading. Screen-space ambient occlusion
+(SSAO) is in nearly every game. Lighting only the detail, not the base shape,
+is what "detail normal maps" and cavity maps do.
 
 ### B11. Composing the final colour
 
@@ -696,37 +719,149 @@ fonts stay sharp at every size, and how contour lines are drawn on terrain.
 
 ---
 
-## Part C. Around the Sun: its layers, the sky and the planets
+### B13. A picture for the eye: three channels, a tone curve, detail at every scale
 
-### C1. Clouds: real geometry for real parallax (`sun_clouds.gdshader`)
+The Explore composite is not one image through one palette any more. Three
+things make it look like the Sun and not like cooling lava:
 
-The brightest 171 Å structures are drawn on a **second sphere** 0.015 R☉ above
-the surface (`sun_system.gd`: `_sphere(1.0 + CLOUD_HEIGHT, …)`). Because it
-really is higher, it shifts against the surface when you move, with correct
-stereo in VR, at the cost of one more sphere instead of a per-pixel search.
+**Three temperatures.** The snapshot has three EUV images, each showing gas
+at a different temperature: 304 Å (~50 000 K, the chromosphere), 171 Å
+(~600 000 K, loops) and 193 Å (~1.5 million K, the corona). `channels()`
+reads all three, `combine()` mixes them (`comp_weights`, mostly 171 Å: at
+2048 pixels around, 304 Å is mainly a grainy network that reads as noise),
+and 193 Å also sets a **colour temperature**: `heat` tints coronal holes and
+the quiet Sun redder, active regions towards white-gold.
+
+**A tone curve.** The display ranges come from the science colour tables,
+where the quiet Sun sits at a quarter of the scale: deep red, a dark,
+crumbly look. The Sun is a light source, so Explore lifts the middle with a
+gamma, `t = pow(t, 0.62)`: the quiet Sun glows orange and only coronal holes
+and filaments stay dark. This is what a photographer's "curves" do.
+
+**Detail at every scale** (multi-scale Gaussian normalisation, Morgan &
+Druckmüller 2014, the processing behind many published SDO pictures):
 
 ```glsl
-render_mode unshaded, blend_mix, depth_draw_never, cull_back, fog_disabled;
-…
-float density = smoothstep(threshold, threshold + softness, t) * clamp(0.55 + 0.7 * wisp, 0.0, 1.2);
-float graze = 1.0 - abs(dot(normalize(NORMAL), normalize(VIEW)));
-float alpha = clamp(density * opacity * (1.0 + 0.6 * graze), 0.0, 1.0);
+for (int k = 3; k <= 6; k++) {
+	float around = combine(channels(uv, g, lod0 + float(k), 1));   // the surroundings, 2^k pixels wide
+	d += w * atan(5.0 * (t_show - around)) * 0.6366;               // compressed difference
+}
+t_show = clamp(t_show + detail_gain * 0.22 * d, 0.0, 1.0);
 ```
 
-- `blend_mix`: the clouds **cover** the surface (alpha blending), unlike the
-  glows, which add.
-- `smoothstep(threshold, threshold + softness, t)`: a soft threshold. Below
-  the threshold no cloud, above it fully cloud, with a smooth ramp, so edges
-  are soft instead of pixel-sharp.
-- Domain-warped noise (`wisp`) breaks the edges up into wisps (B9).
-- At grazing angles you look through more of a layer, so it is drawn a little
-  more opaque (`graze`): a cheap approximation of optical depth.
-- `depth_draw_never`: the clouds don't write depth, so they never hide field
-  lines behind them.
+Each mipmap is the image blurred to twice the width of the last, so
+`level - mipmap k` is the structure of size ~2^k pixels (a *band-pass*).
+`atan` compresses large differences so nothing clips, and adding the bands
+back makes loops and filaments stand out without changing the large-scale
+brightness. The two finest bands are skipped: on a map of this resolution
+they are mostly grain.
 
-*Elsewhere:* planet renderers draw atmospheres and cloud layers as extra
-shells exactly like this; flight simulators use cloud-layer meshes; "shell
-texturing" stacks many such shells for fur and grass.
+**Sharper close up.** Where a texel is bigger than a pixel, the channels are
+read with `catmull_rom()`: bicubic (Catmull–Rom) filtering with nine
+bilinear reads (the hardware's linear filter does part of the weighting).
+Bilinear filtering makes texels into soft blobs; bicubic keeps edges crisp
+without the blocks of nearest-neighbour sampling.
+
+**It boils.** With *Motion* on, the channels are read through a slowly
+evolving turbulence (`boil`: two scales of gradient noise, a few texels of
+displacement, the third noise coordinate is time) and bright structure
+flickers (`flicker`). The structure stays the data's, but it never stands
+still: what makes a ball of gas at a million degrees look alive rather than
+printed. The atmosphere's lean drifts with time too.
+
+**Relief and depth follow shape, not grain.** Bump mapping every texel made
+the plasma look like crumbly rock: a glowing gas has domes and valleys, not
+pebbles. The relief and the parallax depth read the height field
+`shape_lod` = 2.5 mipmap levels coarser than the picture.
+
+*Elsewhere:* multi-channel false-colour composites are how Hubble and JWST
+pictures are made; local contrast enhancement is the "clarity" slider of
+photo editors and the core of HDR photography; Catmull–Rom is the standard
+bicubic of image resizing and video upscaling.
+
+## Part C. Around the Sun: its layers, the sky and the planets
+
+### C1. The glowing atmosphere: a volume ray march (`sun_atmosphere.gdshader`)
+
+In extreme ultraviolet the hot gas above the surface is **optically thin**:
+nothing in it blocks light, so a telescope sees the *sum* of the light of
+every bit of gas along each line of sight. The shader does just that. It is
+drawn on a sphere of radius 1.3 around the Sun; for each pixel it finds
+where the view ray is inside the shell (`r` between 1 and 1.3, stopping at
+the surface if it hits it) and adds up the light at points along it:
+
+```glsl
+vec3 q = cam + d * t;                       // a point on the ray (Sun's frame)
+float h = length(q) - 1.0;                  // its height above the surface
+float v = level_at(lonlat_uv(dw), lod);     // the 171 Å image under it (0..1)
+float H = mix(height_low, height_high, v * v);   // bright regions reach higher
+float dens = e * (0.35 + 0.65 * e) * exp(-h / H) / H;   // e: v above a threshold
+acc += col * dens * dt;
+```
+
+- **Emission falls off exponentially with height**, like the density of a gas
+  held by gravity (a *scale height* H). Dividing by H keeps the light summed
+  straight up equal for any H, so H changes only *how high* a region glows,
+  not how bright it is. Bright active regions (hot, dense, long loops) get
+  H ≈ 0.1 R☉, the quiet Sun 0.02, coronal holes nothing.
+- **Limb brightening comes for free.** A ray grazing the edge runs through the
+  bright low layer for a long way, so the edge glows, and active regions at
+  the edge stand off it as bright plumes: what real EUV images show.
+- **Higher up, coarser mipmaps** (`lod` grows with `h`): the glow spreads and
+  softens with height. A slowly varying noise vector (`w`, one per ray) leans
+  the structure sideways with height, so the glow is not a stack of copies.
+- **Steps shrink near the surface** (`dt ∝ h`): the light is where `h` is
+  small, so about 30 samples are enough even for long grazing rays. A tiny
+  per-pixel jitter of the sample positions turns the remaining banding into
+  noise too faint to see.
+- **Seen from outside or inside.** `cull_disabled` draws both sides of the
+  shell; from outside only the front faces march (the ray starts at the
+  shell), from inside only the back faces (it starts at the eye). That keeps
+  the depth test working against things in front, like the controllers.
+
+Why this matters in VR: each eye marches *its own* rays (from the eye
+position, E6). The glow then really sits above the surface, between you and
+it, and you see past it at the edge, with real stereo depth at a scale that
+reaches several pixels of disparity: the parallax of a few millimetres of
+surface relief (B7) is far below what the eyes can see from two metres
+away, but a glow rising 5 to 15 cm is not.
+
+*Elsewhere:* volume ray marching is how games draw clouds, fog and
+explosions (Horizon Zero Dawn's clouds, Unreal's volumetric fog), and how
+medical CT and MRI scans are rendered (direct volume rendering, "emission-
+absorption" model; here only emission). Exponential atmospheres are the
+basis of every sky and planet-atmosphere model.
+
+**Prominences: light *and* shadow.** Filaments, the long dark threads on the
+disc, are clouds of cool, dense gas held up in the hot corona by the magnetic
+field. Seen at the limb against dark space, the same clouds glow red in
+304 Å. They form above **polarity inversion lines**, where the surface field
+changes sign between regions of opposite polarity. `prominence_mask()` finds
+them in the magnetogram: smoothed (a coarse mipmap), the field's zero line is
+where `|B| / |∇B|` (the distance to it, in texels) is small, and only where
+the field changes steeply across it. On that line the shader stands a thin
+vertical sheet of threaded gas (noise of the position on the surface, so the
+threads are vertical) whose height varies along it.
+
+The sheet both glows and **absorbs**:
+
+```glsl
+acc_p += trans * prom_color * pd * dt;     // its own light, dimmed by what is in front
+trans *= exp(-prom_absorb * pd * dt);      // Beer-Lambert: light from behind is blocked
+…
+ALBEDO = acc * intensity + acc_p * prom_gain;
+ALPHA = 1.0 - trans;                       // with blend_premul_alpha
+```
+
+With `render_mode blend_premul_alpha` the GPU computes `ALBEDO + (1 − ALPHA)
+· background`: the light is added, the background dimmed by the
+transmittance. On the disc the bright surface behind is dimmed more than the
+sheet's own light adds: a dark filament. Off the limb there is only dark sky
+behind: a bright red prominence. One model, both appearances, as in reality.
+
+> **Try it.** Set `height_high` to `0.25`: active regions grow tall glowing
+> domes. Set `threshold` to `0.6`: only the active regions glow. Set
+> `prom_height` to `0.3` for giant prominences.
 
 ### C2. Chromosphere: a glow that exists only at the edge
 
@@ -745,61 +880,54 @@ soft edge.
 *Elsewhere:* atmosphere glows around planets in space games, energy shields,
 ghost and hologram effects.
 
-### C3. The corona: integrating along a ray, analytically (`corona.gdshader`)
+### C3. The corona: a volume of electrons (`corona.gdshader`)
 
-The corona is drawn on the **inside** of a big sphere (radius 6, `cull_front`:
-only the triangles facing inward are drawn; the camera is inside it). For each
-of its pixels, the shader thinks of the **view ray** through that pixel:
-
-```glsl
-vec3 cam = (inverse(MODEL_MATRIX) * vec4(CAMERA_POSITION_WORLD, 1.0)).xyz;   // camera, Sun's frame
-vec3 d = normalize(model_pos - cam);                 // ray direction
-float tc = -dot(cam, d);                             // distance along the ray to the closest point
-vec3 c = cam + d * max(tc, 0.0);                     // closest point to the Sun's centre
-float b = length(c);                                 // its distance: the "impact parameter"
-```
-
-`tc` comes from minimising |cam + t·d|²: the derivative 2 d·(cam + t·d) = 0
-gives t = −cam·d. `max(tc, 0)`: if the closest point is behind the camera, the
-camera itself is the closest point that matters.
-
-The corona is optically thin gas: what you see along a ray is the **sum** of
-light from every point on it, and that sum depends mostly on how close the ray
-passes to the Sun. Instead of marching along the ray and summing (expensive),
-the shader uses a formula for the result as a function of `b`:
+What an eclipse shows is sunlight scattered by free electrons around the
+Sun (the K-corona). Like the EUV atmosphere (C1) it is optically thin, so
+the shader marches along each view ray, from the eye being drawn, through a
+shell from the surface to 4.5 R☉ (stopping at the Sun), and adds up
 
 ```glsl
-float h = b - 1.0;                           // height above the surface
-float inner = exp(-h / 0.09);                // steep inner part
-float outer = pow(b, -4.0);                  // slow outer part
-```
-
-Then it adds **structure** from the data: looked up at the direction of the
-closest point, brighter above closed magnetic field, along the current sheet
-further out, and fine radial rays from noise:
-
-```glsl
-for (int i = 0; i < 6; i++) {                // 6 taps in a small ring around the direction
-	vec3 d_i = normalize(dir + 0.06 * (cos(ang_i) * ta + sin(ang_i) * tb));
-	open_v += abs(texture(open_tex, lonlat_uv(d_i)).r) / 6.0;
+float emissivity(float r) {            // electrons (Baumbach 1937) × sunlight reaching them (1/r²)
+	return (0.036 * pow(r, -1.5) + 1.55 * pow(r, -6.0) + 2.99 * pow(r, -16.0)) / (r * r);
 }
+…
+float dens = pow(emissivity(r), compress) / norm * structure;
 ```
 
-Averaging several lookups around a point is a **blur by sampling**: the
-open-field map is only 1° per pixel, and this makes its edges soft without
-preparing a blurred texture.
+- **Baumbach's formula** is the classic fit to the electron density measured
+  at eclipses. Times the sunlight that reaches the electrons (falling as
+  1/r²), it drops a millionfold from the surface to 4 R☉; `pow(…, 0.72)`
+  compresses that for the screen, the way eclipse photographers use radial
+  filters to show the outer corona at all.
+- **`structure`** comes from the PFSS model. Close to the Sun, *closed* field
+  holds dense plasma: the open-field map read from ever coarser mipmaps with
+  height and thresholded ever higher makes closed regions narrow upwards into
+  the cusp of a **helmet streamer**. Higher up the plasma gathers into thin
+  **stalks** along the current sheet (where Br on the source surface is near
+  zero), narrowing outwards. Open field, the **coronal holes**, stays dark.
+- **Striations and plumes**: a seamless noise texture in (longitude,
+  latitude), so a function of direction only, constant along every radius:
+  fine streaks pointing away from the Sun. Its mip level comes from the
+  pixel's footprint, so the fibres never get finer than a pixel.
+- Steps grow with height (`dt ∝ r − 1`): the light is concentrated low down.
+  Rays passing too far from the Sun to pick up light are discarded before
+  the loop (`b_min`, the closest approach), which matters because in VR you
+  stand inside this shell and it covers every pixel.
 
-Where the ray passes behind the Sun, the surface (drawn first, writing depth)
-hides the corona pixels through the **depth test**: no code needed.
+The colour goes from warm gold near the Sun (where it blends into the EUV
+glow) to pearly white further out. The shell is drawn from the inside
+(`cull_front`); where the ray hits the Sun the surface hides the shell's
+back through the depth test, so the corona does not haze over the disc.
 
-*Elsewhere:* analytic integration along view rays is how fast **atmospheric
-scattering**, **height fog** and **light shafts** are done in games; the
-impact-parameter idea is the same as in sky models (Preetham, Hosek) and
-volumetric light cones. Multi-tap sampling is how blur, depth of field and
-soft shadows (PCF) are done in shaders.
+*Elsewhere:* the same emission-only ray march renders nebulae and galaxies
+in astronomy visualisation and the glow of explosions in film; height- and
+direction-dependent density fields are how games build atmospheres and
+volumetric clouds.
 
-> **Try it.** Set `float outer = pow(b, -4.0);` to `pow(b, -2.0)`: the corona
-> reaches much further, like a very long eclipse exposure.
+> **Try it.** Set `compress` to `0.5`: the outer corona reaches much further,
+> like a long eclipse exposure. Set `ray_strength` to `0`: a smooth corona
+> with only the large structures.
 
 ### C4. The current sheet: a mesh built on the CPU, shaded as a thin glowing layer
 
@@ -925,6 +1053,29 @@ Space Engine) draws its sky from similar star-catalogue maps.
 > and run `--snapshot=20170906T0000 --no-panel --camera=-163.4,0,40`. You are
 > now looking at right ascension 0h behind the Sun. Look for a thin grey line
 > running up and down through the stars.
+
+**Stars from a catalogue, the map behind them.** At 23 texels per degree the
+map is about as coarse as a headset's pixels: each star in it is a blob two
+or three pixels wide that swims as the head moves. So the ~26 000 stars
+brighter than magnitude 7.5 are drawn separately, from the HYG catalogue
+(`assets/sky/stars.npy`, `python/make_star_catalog.py`), by `stars.gdshader`:
+one tiny square per star whose corners the vertex shader pushes a fixed number
+of **pixels** apart (`px = 2·|z| / (P[1][1] · height)`, as for the ribbons,
+D2), with a Gaussian dot about one pixel wide. A star has no size, only a
+brightness: `10^(−0.4·(mag − 7.5)·contrast)`, with `contrast` < 1 squeezing
+the 2 500 : 1 range of real stars into what a screen can show. The map then
+has to lose its own stars, or each one would be drawn twice:
+
+```glsl
+vec3 fine = textureLod(star_map, uv, lod + 1.0).rgb;     // a little softer than needed
+vec3 around = textureLod(star_map, uv, lod + 3.5).rgb;   // the sky ~10 texels around
+return min(fine, around * 1.35) * map_gain;              // clip point sources
+```
+
+A star is far brighter than its surroundings, the Milky Way's glow is not:
+clipping each pixel to a little above a blurred copy removes the stars and
+keeps the glow. It is a cheap cousin of the *median filter* astronomers use
+to remove stars from images.
 
 ### C7. A sky from rules: jittered stars, fractal and ridged noise (`sky.gdshader`, procedural)
 
@@ -1191,7 +1342,7 @@ void vertex() {
 	vec3 t = mat3(MODELVIEW_MATRIX) * NORMAL;              // the tangent, in view space
 	float tl = length(t);
 	t = tl > 1e-6 ? t / tl : vec3(0.0, 1.0, 0.0);          // guard: two identical points
-	vec3 side = cross(t, normalize(p));                    // ⟂ to the line AND to the line of sight
+	vec3 side = cross(t, normalize(p - EYE_OFFSET));       // ⟂ to the line AND to the line of sight
 	float sl = length(side);
 	side = sl > 1e-4 ? side / sl : vec3(1.0, 0.0, 0.0);    // guard: line points at the camera
 ```
@@ -1200,11 +1351,12 @@ void vertex() {
   you. Here we need the view-space position to compute `side`, so we do it and
   output **view-space** `VERTEX` ourselves.
 - In view space the camera sits at the origin, so `p` is also the direction
-  from the camera to the point. `cross(t, p)` is perpendicular to both the
+  from the camera to the point (`p − EYE_OFFSET` from the eye being drawn;
+  on a monitor `EYE_OFFSET` is zero). `cross(t, p)` is perpendicular to both the
   line and the line of sight: pushing the two vertices along it opens the
   ribbon **flat towards the viewer**.
-- In VR, Godot renders both eyes with their own `MODELVIEW_MATRIX`, so each eye
-  gets a ribbon facing it.
+- In VR both eyes share `MODELVIEW_MATRIX` (that of the centre of the head,
+  E6); subtracting `EYE_OFFSET` turns each eye's ribbon towards that eye.
 - Both guards prevent `normalize(0) = NaN` (chapter 14 of the course).
 
 Then the width:
@@ -1339,6 +1491,31 @@ organs from CT scans, metaballs, terrain in voxel games, fluid surfaces.
 
 ---
 
+### D7. Moving plasma: particles that follow the field (`plasma_flow.gd`, `plasma_flow.gdshader`)
+
+Plasma can only slide along the magnetic field, so the moving particles ride
+the snapshot's own field lines. `plasma_flow.gd` resamples lines to 64 evenly
+spaced points each and stores them as the rows of a float texture (`paths`):
+
+- **solar wind**: open lines from the surface outwards, continued radially
+  beyond the source surface to 5 R☉; the particles speed up as they go, like
+  the real wind;
+- **coronal rain**: the brightest closed loops (171 Å at the footpoints);
+  blobs start at the loop's top and slide down either leg, faster and
+  faster, glowing red like cool condensed plasma.
+
+The particles run on the GPU (`GPUParticles3D` with a `shader_type particles`
+shader): `start()` picks a path from a hash of the particle's number,
+`process()` moves it along (`CUSTOM.y` is its position along the path) and
+reads its position with two `texelFetch` and a `mix`. The CPU only builds the
+texture once per snapshot. They are drawn as soft dots (`plasma_dot.gdshader`)
+never smaller than ~1.6 pixels (smaller would flicker in VR), dimmed by the
+same factor they are enlarged, so they keep their brightness.
+
+*Elsewhere:* GPU particles driven by a texture of paths or a vector field
+are how games draw sparks, smoke and magic effects and how flow
+visualisation shows wind and ocean currents.
+
 ## Part E. The frame around everything
 
 ### E1. Transforms, animation and picking (`sun_system.gd`)
@@ -1405,9 +1582,10 @@ blend_add:  colour = source + destination                   → order doesn't ma
 ```
 
 Where the order between transparent layers must be fixed, `render_priority`
-overrides the sorting (higher = drawn later): corona −1, clouds 0,
-chromosphere and source surface 1, field lines and label boxes 2, label text
-3–4.
+overrides the sorting (higher = drawn later): stars −2, corona −1,
+atmosphere 0 (premultiplied alpha: it also darkens, C1), chromosphere and
+source surface 1, field lines, plasma particles and label boxes 2, label
+text 3–4.
 
 A real bug from this project: thin field lines drawn in the **opaque** pass
 came out dashed, because the depth pre-pass and the line's own depth test
@@ -1422,28 +1600,43 @@ it so much.
 ### E3. Post-processing: glow and tone mapping (`main.gd → _apply_environment`)
 
 ```gdscript
-environment.glow_enabled = explore and pic.value("glow") > 0.0
-environment.glow_hdr_threshold = 1.0                   # only pixels brighter than "white" glow
-environment.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
+environment.glow_blend_mode = Environment.GLOW_BLEND_MODE_MIX
+environment.glow_mix = 0.14 * pic.value("glow")       # how much of the blur is mixed in
+environment.glow_hdr_threshold = 0.8
 for i in 7:
-	environment.set_glow_level(i, [0.0, 0.6, 1.0, 1.0, 0.8, 0.6 if powerful else 0.0, 0.0][i])
-environment.tonemap_mode = Environment.TONE_MAPPER_ACES if explore else Environment.TONE_MAPPER_LINEAR
-environment.tonemap_exposure = pic.value("brightness")
+	environment.set_glow_level(i, [0.0, 0.25, 0.55, 0.9, 1.0, 0.8, 0.5][i])
+environment.tonemap_mode = Environment.TONE_MAPPER_AGX if explore else Environment.TONE_MAPPER_LINEAR
+environment.tonemap_agx_contrast = 1.65
+environment.adjustment_saturation = pic.value("saturation") * 1.5
 ```
 
 After all objects are drawn, Godot processes the whole HDR image:
 
 - **Glow (bloom)**: take the pixels above the threshold, make smaller and
   smaller blurred copies (each level half the resolution: a **mip pyramid**),
-  weight the levels (`set_glow_level`: which sizes of halo), and blend them
-  back over the image. Big blurs are cheap at low resolution. Because the
-  threshold is 1.0, only what the shaders deliberately pushed above 1 (active
-  regions, field-line cores, the rim) glows.
-- **Tone mapping**: ACES is a film-like S-curve that compresses highlights and
-  lets very bright colours turn white; *Linear* just clips at 1, which keeps
-  the colour tables exact for Science style.
+  weight the levels (`set_glow_level`: which sizes of halo, here mostly
+  wide), and *mix* a little of the result into the image. Mixing (rather
+  than adding a halo on top) conserves energy, like the light scattered in
+  an eye or a lens: bright things spread a wide soft glow, the picture does
+  not just get brighter.
+- **Tone mapping**: AgX (Troy Sobotka's display transform, now Blender's
+  default) compresses highlights by moving very bright colours smoothly
+  towards white along the way a film would, so an orange that gets brighter
+  stays orange for longer. ACES, used before, turned the brightest active
+  regions into white blobs. AgX desaturates more, so Explore gives some
+  saturation back. *Linear* just clips at 1, which keeps the colour tables
+  exact for Science style.
 - **Exposure** multiplies everything before tone mapping (the *Brightness*
   slider), like a camera's exposure.
+
+**One bad pixel can white out the screen.** The bloom blurs bright pixels
+over large areas; a single NaN ("not a number", e.g. from `pow` of a
+negative number or `normalize` of a zero vector) or infinity spreads through
+every level of the blur and the whole picture turns white or black. GPUs
+differ in where they produce such values, so it can happen on one machine
+and never on another. Every glowing shader therefore ends with
+`ALBEDO = safe_color(...)`, which replaces anything that is not a normal
+number by black.
 
 *Elsewhere:* every game since ~2005 uses bloom and tone mapping; the mip
 pyramid is the same structure as image pyramids in computer vision and the
@@ -1490,17 +1683,60 @@ off-centre).
 
 ### E6. VR specifics
 
-- **Two views per frame.** Godot renders both eyes with **multiview** (one
-  pass, two sets of view and projection matrices). Everything computed in view
-  space (ribbons, parallax, the corona) is automatically correct per eye.
+- **Two views per frame, one pass.** Godot renders both eyes with
+  **multiview**: each triangle is drawn once into a two-layer image, and the
+  shader runs with a different projection per layer. `VIEW_MATRIX`,
+  `MODELVIEW_MATRIX` and `CAMERA_POSITION_WORLD` are those of the centre of
+  the head for both eyes; the difference is in `PROJECTION_MATRIX` and
+  `EYE_OFFSET`. So anything a shader computes from "where the viewer is"
+  must use the eye being drawn:
+
+  ```glsl
+  vec3 eye_world = (INV_VIEW_MATRIX * vec4(EYE_OFFSET, 1.0)).xyz;
+  ```
+
+  The parallax depth (B7), the atmosphere (C1), the corona (C3) and the
+  ribbons' orientation (D2) all do. Using the centre gives both eyes the same
+  per-pixel result: the depth they were written for disappears, and the brain
+  reads a textured ball. (`VIEW`, the direction to the camera in the fragment
+  shader, is already per eye.)
+- **Checking stereo without a headset.** `--stereo` starts the VR rig on
+  Godot's built-in MobileVR interface, which renders through the same
+  multiview path, and `--screenshot` then saves left | right side by side
+  (`--xr-origin=x,y,z` moves the viewer). Compare the two halves: features
+  that should stand out must shift between them.
+- **How much depth can the eyes see?** The angle between the two eyes' views
+  of a point at distance *d* is about IPD/*d*, so a step in depth Δ*d* changes
+  it by IPD·Δ*d*/*d*² (IPD ≈ 64 mm). A headset pixel is about 1/20°. At 2.6 m
+  a depth step must be ~3 cm to shift by half a pixel. Millimetre-deep
+  surface relief is invisible in stereo from there; it starts to show when
+  you bring the Sun close. What gives depth from a distance is what really
+  has depth: the field lines (metres), the atmosphere (5–15 cm) and the
+  limb. Hence also the VR start: the Sun 3.6 m across, its surface 2.6 m
+  away, its field lines arching over you.
+- **A head never keeps still.** Anything that flickers when it moves by a
+  fraction of a pixel (unfiltered textures, noise finer than a pixel, stars
+  smaller than a pixel) shimmers all the time in VR. Hence mipmaps and
+  `textureGrad` (B8), noise octaves that fade out below two pixels (B9, C3),
+  and stars drawn as dots of a fixed pixel size (`stars.gdshader`). Lights
+  are fixed in the room (B10), not to the head.
 - **Frame budget.** 72–90 frames per second, i.e. 11–14 ms for both eyes,
-  every frame, or the user feels sick. Hence the *Performance* quality: fewer
-  field lines, no relief, no parallax, less glow, a coarser sphere, 2× instead
-  of 4× MSAA (multisample anti-aliasing: smooth triangle edges by testing
-  several sample points per pixel).
-- **Real depth matters more than in a picture.** Bump mapping looks flat in
-  stereo; parallax mapping and the separate cloud sphere give each eye a
-  different image, which is what makes depth visible.
+  every frame, or the user feels sick. A Quest 2 over Link wants two images
+  of about 1 800 × 1 900 pixels: 7 million pixels per frame, so on a weak GPU
+  the cost is almost all *per pixel*. Hence the *Performance* quality: fewer
+  field lines, no relief or parallax, 12 atmosphere samples, one octave of
+  corona rays, less glow, a coarser sphere, 2× instead of 4× MSAA
+  (multisample anti-aliasing). Shaders that cover the whole view get early
+  exits: you stand inside the corona's shell, so rays that pass too far from
+  the Sun to pick up light `discard` before any texture read. The number of
+  pixels itself is set by the OpenXR runtime (Meta Quest Link app, SteamVR):
+  lowering Godot's own `scaling_3d_scale` or turning on foveated shading
+  (`VRS_XR`) left the headset black over Quest Link in Godot 4.7, and FSR
+  upscaling breaks multiview rendering. The project
+  also submits the depth buffer to the OpenXR runtime
+  (`xr/openxr/submit_depth_buffer`), so its reprojection keeps the world
+  steady when a frame is late, and turns on debanding: dark, smooth
+  gradients (the glow, the sky) would otherwise show steps in 8-bit colour.
 
 ### E7. Where the time goes, and how to find out
 

@@ -1,7 +1,9 @@
 // Glowing field lines: each line is a strip of quads whose two vertex rows
 // sit on the line itself; the vertex shader pushes them sideways, perpendicular
 // to the line and to the view direction, so the ribbon always faces the camera
-// (per eye in VR: MODELVIEW_MATRIX is per view). Blending is additive, so
+// (per eye in VR: the view direction is taken from the eye being drawn,
+// EYE_OFFSET; in multiview MODELVIEW_MATRIX is the centre of the head for
+// both eyes). Blending is additive, so
 // overlapping lines add up to bright bundles and need no sorting.
 //
 // Mesh attributes (scripts/render/ribbon_mesh.gd):
@@ -29,12 +31,19 @@ varying vec4 v_color;
 varying float v_strength;
 varying float v_taper;
 
+
+// A NaN or infinity in one pixel would be smeared over the whole screen by
+// the bloom (some GPUs produce them where others do not): never output one.
+vec3 safe_color(vec3 c) {
+	return all(lessThan(abs(c), vec3(1e4))) ? c : vec3(0.0);
+}
+
 void vertex() {
 	vec3 p = (MODELVIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	vec3 t = mat3(MODELVIEW_MATRIX) * NORMAL;
 	float tl = length(t);
 	t = tl > 1e-6 ? t / tl : vec3(0.0, 1.0, 0.0);    // duplicate points: avoid NaN
-	vec3 side = cross(t, normalize(p));
+	vec3 side = cross(t, normalize(p - EYE_OFFSET));
 	float sl = length(side);
 	side = sl > 1e-4 ? side / sl : vec3(1.0, 0.0, 0.0);
 	float metres_per_rsun = length(MODELVIEW_MATRIX[0].xyz);
@@ -64,5 +73,6 @@ void fragment() {
 	}
 	vec3 hot = mix(v_color.rgb, vec3(1.0, 0.92, 0.78), 0.2 + 0.45 * v_strength);
 	vec3 col = v_color.rgb * glow * 0.35 + hot * core * (0.45 + 0.7 * v_strength);
-	ALBEDO = col * (1.0 + pulse) * intensity * fade * v_color.a * v_taper;
+	float near = smoothstep(0.12, 0.5, length(VERTEX));   // lines passing the eye fade instead of slicing it
+	ALBEDO = safe_color(col * (1.0 + pulse) * intensity * fade * v_color.a * v_taper * near);
 }

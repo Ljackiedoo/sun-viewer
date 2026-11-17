@@ -384,7 +384,7 @@ func _cadence(lo: int, hi: int) -> String:
 	for i in range(lo, hi):
 		gaps.append(roundi((app.library.snapshots[i + 1].unix_time - app.library.snapshots[i].unix_time) / 3600.0))
 	gaps.sort()
-	var h: int = gaps[gaps.size() / 2]
+	var h: int = gaps[gaps.size() >> 1]
 	if h == 24:
 		return "one per day"
 	if h == 48:

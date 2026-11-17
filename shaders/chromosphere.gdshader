@@ -13,6 +13,13 @@ varying vec3 model_pos;
 
 #include "res://shaders/noise.gdshaderinc"
 
+
+// A NaN or infinity in one pixel would be smeared over the whole screen by
+// the bloom (some GPUs produce them where others do not): never output one.
+vec3 safe_color(vec3 c) {
+	return all(lessThan(abs(c), vec3(1e4))) ? c : vec3(0.0);
+}
+
 void vertex() {
 	model_pos = VERTEX;
 }
@@ -23,5 +30,5 @@ void fragment() {
 	float t = animate ? TIME * 0.4 : 0.0;
 	vec3 p = normalize(model_pos);
 	float n = 0.5 + 0.5 * gnoise(p * 160.0 + vec3(0.0, 0.0, t)) + 0.35 * gnoise(p * 420.0 - vec3(t * 1.7));
-	ALBEDO = color * intensity * grazing * clamp(n, 0.0, 1.5);
+	ALBEDO = safe_color(color * intensity * grazing * clamp(n, 0.0, 1.5));
 }

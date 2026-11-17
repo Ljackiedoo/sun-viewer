@@ -4,19 +4,11 @@
 [ext_resource type="Script" uid="uid://cheog88eqrsb3" path="res://scripts/render/sun_system.gd" id="2_sun"]
 [ext_resource type="Script" uid="uid://c4dp44kvfr04k" path="res://scripts/data/snapshot_library.gd" id="3_lib"]
 [ext_resource type="Script" uid="uid://do0xmebnwpqk6" path="res://scripts/data/pipeline_runner.gd" id="4_run"]
-[ext_resource type="Shader" path="res://shaders/sky.gdshader" id="5_sky"]
 [ext_resource type="Shader" uid="uid://drkcak04n6ct7" path="res://shaders/floor_grid.gdshader" id="6_floor"]
 
-[sub_resource type="ShaderMaterial" id="sky_mat"]
-shader = ExtResource("5_sky")
-
-[sub_resource type="Sky" id="sky"]
-sky_material = SubResource("sky_mat")
-radiance_size = 0
-
 [sub_resource type="Environment" id="env"]
-background_mode = 2
-sky = SubResource("sky")
+background_mode = 1
+background_color = Color(0, 0, 0, 1)
 ambient_light_source = 2
 ambient_light_color = Color(0.35, 0.35, 0.4, 1)
 reflected_light_source = 1
@@ -29,7 +21,7 @@ render_priority = -1
 shader = ExtResource("6_floor")
 shader_parameter/line_color = Color(0.35, 0.5, 0.75, 1)
 shader_parameter/spacing = 0.5
-shader_parameter/radius = 4.0
+shader_parameter/radius = 2.2
 
 [node name="Main" type="Node3D" unique_id=211412023]
 script = ExtResource("1_main")
