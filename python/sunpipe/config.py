@@ -6,6 +6,7 @@ place (and can be quoted in a thesis). Command-line flags in build_snapshot.py
 override these defaults.
 """
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 PIPELINE_DIR = Path(__file__).resolve().parent.parent
@@ -53,10 +54,14 @@ class EUVConfig:
     stereo_a: bool = False
     # EUVI cadence varies by channel and year, so search further than for AIA.
     stereo_window_minutes: int = 120
-    # Add Solar Orbiter EUI/FSI at the snapshot time where it exists (from
-    # mid-2020). From 2025 its inclined orbit shows the poles. Skipped
-    # automatically when there is no data.
+    # Use Solar Orbiter EUI/FSI at the snapshot time to cover the pole that
+    # AIA cannot see, and only that (euv._fill_from_pole_view): blended in
+    # everywhere, its mostly coarser views made the maps visibly blurrier.
+    # Only from `solo_from`: the Venus flyby of 18 Feb 2025 tilted its orbit
+    # to ~17 deg; before that it saw the poles no better than Earth does.
+    # Skipped automatically when there is no data (--no-solo: never).
     solar_orbiter: bool = True
+    solo_from: datetime = datetime(2025, 3, 1)
     solo_window_minutes: int = 60
     # Rotate older images forward to the snapshot time with differential
     # rotation (sunpy.coordinates.propagate_with_solar_surface).

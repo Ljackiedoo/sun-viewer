@@ -99,13 +99,6 @@ func is_downloaded() -> bool:
 	return dir.begins_with("user://") or dir.begins_with(OS.get_user_data_dir())
 
 
-func summary() -> String:
-	var fl: Dictionary = manifest["fieldlines"]
-	return "%s\nCarrington rotation %.2f   L0 %.1f°   B0 %+.2f°\nPFSS rss = %.2f R☉   %d lines (%d open)\nMagnetogram: %s" % [
-		label(), manifest["carrington_rotation"], earth_view().x, earth_view().y,
-		source_surface_radius(), fl["count"], fl["open_count"], manifest["magnetogram"]["file"]]
-
-
 # ------------------------------------------------------------------ loading
 
 ## Reads what every view needs: the layer images, field lines and B grid.

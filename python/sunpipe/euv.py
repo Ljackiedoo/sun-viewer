@@ -34,6 +34,7 @@ Checks: python -m pytest checks/test_phase3_euv.py            (offline)
 """
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
+import threading
 import warnings
 
 import astropy.units as u
@@ -41,7 +42,7 @@ import numpy as np
 import sunpy.map
 from astropy.coordinates import SkyCoord
 from concurrent.futures import ThreadPoolExecutor
-from scipy.ndimage import gaussian_filter, map_coordinates
+from scipy.ndimage import distance_transform_edt, gaussian_filter, map_coordinates
 from sunpy.coordinates import Heliocentric, HeliographicCarrington, propagate_with_solar_surface
 
 from .fetch import DataNotFound, fetch_aia, fetch_aia_full, prefetch_aia_full
@@ -83,6 +84,11 @@ FUTURE_LATENCY_DAYS = 1.0
 # (60 deg radius) may not overlap; match their gains on mu >= this instead.
 # The centre-to-limb correction keeps that unbiased.
 CROSS_MATCH_MIN_MU = 0.3
+# Solar Orbiter only fills the hole the AIA blend leaves (the far pole). Its
+# brightness is matched to the blend in a ring this wide just outside the
+# hole, and it fades in over the inner part of that ring, so no seam shows.
+POLE_MATCH_RING_DEG = 5.0
+POLE_FEATHER_DEG = 3.0
 # Geometry (sky position, mu) is smooth, so it is computed on a grid this many
 # times coarser in each direction and interpolated (16x fewer coordinate
 # transforms; interpolation error ~0.02 arcsec against 2.4 arcsec pixels).
@@ -100,6 +106,14 @@ DETAIL_SHARPNESS = 30.0
 # Downloads run in parallel; so does the per-image preparation.
 FETCH_WORKERS = 8
 PREPARE_WORKERS = 4
+# sunpy's propagate_with_solar_surface() (and the transform_with_sun_center()
+# inside it) switch differential rotation on through a module-global flag. With
+# several worker threads, one thread leaving the context switched it off while
+# another was still transforming, so random images were mapped without
+# differential rotation (features off by degrees at high latitudes) and two
+# builds of the same date differed. Only one thread transforms at a time; the
+# rest of the preparation (loading, sampling, filtering) stays parallel.
+_TRANSFORM_LOCK = threading.Lock()
 
 
 def fill_times(t: datetime, cadence_days: float, span_days: float) -> list[datetime]:
@@ -183,7 +197,7 @@ class _Sampler:
       frame = HeliographicCarrington(obstime=target_time, observer="earth")
       surf = SkyCoord(LON * u.deg, LAT * u.deg, radius * u.R_sun, frame=frame)
       ctx = propagate_with_solar_surface() if diffrot else nullcontext()
-      with ctx, warnings.catch_warnings():
+      with _TRANSFORM_LOCK, ctx, warnings.catch_warnings():
          warnings.simplefilter("ignore")
          hcc = surf.transform_to(Heliocentric(observer=ref_map.observer_coordinate,
                                               obstime=ref_map.date))
@@ -304,22 +318,16 @@ def _add_image(a, img, cfg):
    age_days = img["age_days"]
    side = 1 if age_days >= 0 else -1
 
+   if inst == "EUI-FSI":
+      # Not blended: kept for the hole the blend leaves (_fill_from_pole_view).
+      a["pole"] = img
+      return True
    if inst != "AIA":
       # Another observer at the snapshot time: match it to the AIA snapshot
       # directly (no evolution in between), or drop it: without overlap its
       # gain is unknown, and EUVI DN/s differ from AIA DN/s by a large factor.
       ref = a["snapshot"]
       gain = None if ref is None else _match_gain(ref, vals, mu, CROSS_MATCH_MIN_MU)
-      if gain is None and inst == "EUI-FSI" and ref is not None:
-         # Solar Orbiter is often far from the Sun-Earth line, so its view may
-         # not overlap the AIA snapshot at all. Both are in face-on units (CLV
-         # divided out), so the median brightness of what each sees well is a
-         # usable, if rougher, calibration.
-         mine = vals[(mu >= CROSS_MATCH_MIN_MU) & (vals > 0)]
-         theirs = ref[0][(ref[1] >= CROSS_MATCH_MIN_MU) & (ref[0] > 0)]
-         if mine.size > GAIN_MIN_OVERLAP and theirs.size > GAIN_MIN_OVERLAP:
-            gain = float(np.median(theirs) / np.median(mine))
-            warn(f"{inst} {path.name}: no overlap with the AIA snapshot, gain from medians ({gain:.3g})")
       if gain is None:
          warn(f"{inst} {path.name}: no usable overlap with the AIA snapshot, skipped")
          return False
@@ -353,6 +361,44 @@ def _add_image(a, img, cfg):
    return True
 
 
+def _fill_from_pole_view(logd, age, seen, img, H):
+   """
+   Fill the texels the AIA blend left empty (the pole tilted away from Earth)
+   from one extra view at the snapshot time (Solar Orbiter on its inclined
+   orbit), and nothing else: blended in everywhere, its coarser image blurred
+   the AIA detail. Its brightness is matched to the blend in a ring
+   POLE_MATCH_RING_DEG wide just outside the hole, and it fades in over the
+   inner POLE_FEATHER_DEG of that ring, so no seam shows. What it does not
+   cover stays empty for holefill.py.
+
+   `logd` (log brightness), `age` and `seen` are the finished blend; they are
+   changed in place. Returns (texels filled, gain), or (0, None) if the view
+   sees none of the hole or does not overlap the blend enough to match it.
+   """
+   usable = img["good"]
+   fill = ~seen & usable
+   if not fill.any():
+      return 0, None
+   px_per_deg = H / 180.0
+   dist = distance_transform_edt(seen)           # seen texels: distance (px) to the nearest hole texel
+   ring = seen & usable & (dist <= POLE_MATCH_RING_DEG * px_per_deg)
+   if ring.sum() < GAIN_MIN_OVERLAP:
+      warn(f"{img['inst']} {img['path'].name}: too little overlap around the hole "
+           f"({int(ring.sum())} texels), not used")
+      return 0, None
+   L = np.log(np.where(usable, img["vals"], 1.0))
+   log_gain = float(np.median(logd[ring] - L[ring]))   # in log brightness: robust ratio
+   L += log_gain
+   logd[fill] = L[fill]
+   age[fill] = abs(img["age_days"])
+   feather = seen & usable & (dist <= POLE_FEATHER_DEG * px_per_deg)
+   w = 1.0 - dist[feather] / (POLE_FEATHER_DEG * px_per_deg)   # 1 at the hole's edge, 0 further out
+   logd[feather] = (1.0 - w) * logd[feather] + w * L[feather]
+   age[feather] = (1.0 - w) * age[feather] + w * abs(img["age_days"])
+   seen |= fill
+   return int(fill.sum()), float(np.exp(log_gain))
+
+
 def build_composite(t: datetime, cfg, cache_dir, report=None) -> dict:
    """
    Carrington composites for all wavelengths in cfg.wavelengths.
@@ -371,8 +417,11 @@ def build_composite(t: datetime, cfg, cache_dir, report=None) -> dict:
    time, so the AIA snapshot sets the brightness scale. With cfg.stereo_a, the
    STEREO-A/EUVI image nearest `t` is gain matched to the AIA snapshot. The AIA
    snapshot is then laid over the blend with opacity rising smoothly from 0 at
-   cfg.mu_min to 1 at SNAPSHOT_OPAQUE_MU. "age" is combined the same way as the
-   data; "coverage" is the fraction of the grid an image contributes to.
+   cfg.mu_min to 1 at SNAPSHOT_OPAQUE_MU. With cfg.solar_orbiter (from
+   cfg.solo_from), the Solar Orbiter image at `t` then covers what is still
+   empty, the pole AIA cannot see (_fill_from_pole_view). "age" is combined the
+   same way as the data; "coverage" is the fraction of the grid an image
+   contributes to.
    """
    W, H = cfg.width, cfg.height
    times = image_times(t, cfg)
@@ -384,11 +433,12 @@ def build_composite(t: datetime, cfg, cache_dir, report=None) -> dict:
    # references for the next images' gains.
    acc = {wl: {"lo": np.zeros((H, W)), "den": np.zeros((H, W)), "hi": np.zeros((H, W)),
                "hden": np.zeros((H, W)), "age": np.zeros((H, W)),
-               "top": None, "clv": {}, "snapshot": None, "prev": {}, "sources": []}
+               "top": None, "clv": {}, "snapshot": None, "prev": {}, "sources": [], "pole": None}
           for wl in cfg.wavelengths}
 
    # (instrument, time, fetch, load) in visiting order: STEREO-A right after the
-   # AIA snapshot, so it is matched to it before anything else is added.
+   # AIA snapshot, so it is matched to it before anything else is added
+   # (Solar Orbiter is only set aside there, its place does not matter).
    jobs = [("AIA", tk, lambda tk, wl: fetch_aia(tk, wl, cache_dir, cfg.search_window_minutes),
             load_aia) for tk in times]
    if cfg.hires:
@@ -412,7 +462,7 @@ def build_composite(t: datetime, cfg, cache_dir, report=None) -> dict:
       jobs.insert(1, ("EUVI-A", t,
                       lambda tk, wl: fetch_euvi(tk, wl, cache_dir, cfg.stereo_window_minutes),
                       load_euvi))
-   if cfg.solar_orbiter and t >= SOLO_FIRST_DATA:
+   if cfg.solar_orbiter and t >= max(SOLO_FIRST_DATA, cfg.solo_from):
       jobs.insert(1, ("EUI-FSI", t,
                       lambda tk, wl: fetch_eui(tk, wl, cache_dir, cfg.solo_window_minutes),
                       load_eui))
@@ -481,6 +531,13 @@ def build_composite(t: datetime, cfg, cache_dir, report=None) -> dict:
          alpha = np.where(top_vals > 0, alpha, 0.0)
          logd[seen] = (alpha * top_log + (1 - alpha) * logd)[seen]
          age[seen] = (alpha * top_age + (1 - alpha) * age)[seen]
+      if a["pole"] is not None:
+         img = a["pole"]
+         n, gain = _fill_from_pole_view(logd, age, seen, img, H)
+         if n:
+            a["sources"].append({"instrument": img["inst"], "file": img["path"].name, "time": img["time"],
+                                 "age_days": round(img["age_days"], 3),
+                                 "coverage": round(n / (H * W), 4), "gain": round(gain, 4)})
       data[seen] = np.exp(logd[seen])
       result[wl] = {"data": data, "age": age, "sources": a["sources"]}
    if report:

@@ -187,7 +187,7 @@ file is already in the cache (`python/cache/`), and writes atomically (to
 | magnetogram (fallback) | `fetch_hmi_synoptic` | JSOC, SDO/HMI, one map per Carrington rotation | used when GONG is unreachable; a rotation map, so up to ~2 weeks old on the near side |
 | AIA images | `fetch_aia` | JSOC, "synoptic" 1024² images every 2 minutes | walks outward from *t* until it finds a good image |
 | full-resolution AIA | `fetch_aia_full` | VSO (sunpy Fido) | extra sharp only; the server needs ~100 s to prepare each file |
-| Solar Orbiter EUI | `solo.fetch_eui` | ESA archive (sunpy-soar) | from mid-2020; remembers dates without data |
+| Solar Orbiter EUI | `solo.fetch_eui` | ESA archive (sunpy-soar) | only from March 2025, only for the pole AIA cannot see; remembers dates without data; `--no-solo` turns it off |
 | STEREO-A EUVI | `stereo.fetch_euvi` | STEREO Science Center | off by default |
 
 **Robustness, because data servers fail.** `_get` retries 3 times with pauses.
@@ -296,9 +296,23 @@ or later). For every image:
    well (μ ≥ 0.5): the Earth-facing side is exactly what was observed that day.
 
 Downloads run in 8 threads, image preparation in 4 threads, but blending
-happens strictly in time order (the gains chain from image to image).
-Solar Orbiter EUI (from 2020) and STEREO-A are added as extra observers at the
-snapshot time, gain-matched to the AIA snapshot image.
+happens strictly in time order (the gains chain from image to image). The
+coordinate transforms are done one thread at a time (`_TRANSFORM_LOCK`):
+sunpy switches differential rotation on through a global flag, and with
+several threads one of them switched it off while another was still
+transforming, so random images were mapped without it and two builds of the
+same date differed. With the lock, builds are reproducible.
+STEREO-A (with `--stereo`, off by default) can be added as an extra observer at
+the snapshot time, gain-matched to the AIA snapshot image.
+
+Solar Orbiter EUI is used differently: not blended in (its views, mostly coarser
+than AIA's, made the maps visibly blurrier), but only to cover what the blend
+leaves empty, the pole tilted away from Earth (`_fill_from_pole_view`). Only from
+March 2025 (`solo_from` in `config.py`): the Venus flyby of 18 February 2025
+tilted its orbit to about 17°, so it sees that pole; before, it saw the poles no
+better than Earth. Its brightness is matched to the finished blend in a 5° ring
+around the hole and faded in over the inner 3°, so no seam shows. These texels
+are real observations, so they are not flagged as filled-in.
 
 ### 3.7 `holefill.py`: what no telescope saw
 
@@ -306,7 +320,9 @@ From Earth's orbit, one polar cap (about 1 % of the sphere) is never seen,
 because Earth stays within 7.25° of the solar equator. Instead of leaving a
 grey hole, it is filled with plausible texture, and every filled pixel is
 recorded in the `_synthetic` mask, which the viewer can show
-(*Show filled-in areas*). Per hole (`fill_hole`):
+(*Show filled-in areas*). From March 2025, Solar Orbiter covers part or all of
+that cap with real data first (section 3.6); only what is still empty is
+synthesised. Per hole (`fill_hole`):
 
 1. **Flatten**: resample the cap into a local equal-area map centred on the
    hole (a plate carrée map is badly stretched near the poles).

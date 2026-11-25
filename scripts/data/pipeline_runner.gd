@@ -47,7 +47,7 @@ func build(start: String, count: int, step_hours: float, quick := false, hires :
 	if hires:
 		args.append("--hires")
 	if not FileAccess.file_exists(python_path()):
-		log_line.emit("Python not found at %s.\nSet Project Settings > %s." % [python_path(), SETTING_PYTHON])
+		log_line.emit("Python not found at %s.\nSet up the Python environment as described in README.md (Python setup), or point Project Settings > %s to another Python." % [python_path(), SETTING_PYTHON])
 		finished.emit(false)
 		return ERR_FILE_NOT_FOUND
 

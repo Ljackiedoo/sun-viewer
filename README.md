@@ -5,8 +5,8 @@ real observations:
 
 - the **surface** in extreme ultraviolet (SDO/AIA, 171 / 193 / 304 Å) around
   the whole sphere, the far side blended from images taken up to two weeks
-  earlier and later, Solar Orbiter added where available, and the never-seen
-  polar cap filled in (and flagged),
+  earlier and later, Solar Orbiter (from 2025) for the pole Earth can't
+  see, and what is still missing of that polar cap filled in (and flagged),
 - the **magnetic field** from a PFSS model of a GONG (or HMI) magnetogram,
   as glowing field lines, a corona and the heliospheric current sheet; trace
   your own lines by pointing at the surface,
@@ -24,10 +24,26 @@ arrays plus `manifest.json`.
 
 **The rendering in depth, shader by shader: [docs/GRAPHICS_GUIDE.md](docs/GRAPHICS_GUIDE.md).**
 
+## Getting it
+
+The snapshots and the star map are stored with Git LFS, so clone with Git LFS
+installed (Git for Windows includes it); a ZIP download or a clone without LFS
+only gets small pointer files instead of the data:
+
+```bash
+git lfs install
+git clone https://github.com/Ljackiedoo/sun-viewer.git
+```
+
+You need Godot 4.7; nothing to install, the portable `.exe` is enough. Python
+is only needed to build new snapshots (*Python setup* below).
+
 ## Running
 
 **Viewer:** open the project in Godot 4.7 and press Play. With an OpenXR runtime
 (SteamVR, Meta Link, …) and a headset it starts in VR, otherwise on the desktop.
+For a Quest 2 on a PC, the Meta Quest Link app is enough: set it as the active
+OpenXR runtime (*Settings → General → OpenXR Runtime*); SteamVR is not needed.
 
 | VR | Desktop |
 |---|---|
@@ -97,6 +113,12 @@ so VR depth can be checked in a screenshot:
 ```bash
 godot --path . -- --stereo --snapshot=20170906T0000 --no-panel --screenshot=stereo.png
 ```
+
+On a PC with a VR runtime installed, Godot still starts it at launch (SteamVR
+opens, for example). To avoid that for one run, point the OpenXR loader at a
+file that doesn't exist: `XR_RUNTIME_JSON=C:\none.json godot …` (Git Bash).
+Don't use `--xr-mode off` here: it also turns off the multiview shaders the
+stereo view needs.
 
 ## Credits
 

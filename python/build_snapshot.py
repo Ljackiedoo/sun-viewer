@@ -95,6 +95,7 @@ def build_one(t: datetime, out_root: Path, cfg: PipelineConfig, stage: P.Stage) 
                 "fill_future": cfg.euv.fill_future,
                 "stereo_a": cfg.euv.stereo_a,
                 "solar_orbiter": cfg.euv.solar_orbiter,
+                "solar_orbiter_from": cfg.euv.solo_from.date().isoformat(),
                 "holes_filled": cfg.euv.fill_holes,
                 "hires": cfg.euv.hires,
                 "pipeline_revision": PIPELINE_REVISION,
@@ -130,7 +131,8 @@ def main(argv=None) -> int:
     ap.add_argument("--no-diffrot", action="store_true", help="disable differential rotation of fill images")
     ap.add_argument("--no-fill", action="store_true", help="leave unobserved regions empty (NaN)")
     ap.add_argument("--stereo", action="store_true", help="add STEREO-A/EUVI as a second observer")
-    ap.add_argument("--no-solo", action="store_true", help="don't use Solar Orbiter EUI even where available")
+    ap.add_argument("--no-solo", action="store_true",
+                    help="don't use Solar Orbiter EUI for the pole AIA cannot see (from 2025)")
     ap.add_argument("--hires", action="store_true",
                     help="4096 x 2048 textures with full-resolution AIA for the snapshot (larger download)")
     ap.add_argument("--rss", type=float, help="source surface radius (R_sun)")
