@@ -29,15 +29,16 @@ const PRIMER := ("The Sun has no solid surface. What we call its surface, the ph
 ## legend ends.
 const LAYERS := {
 	"sun": {
-		"title": "Lower atmosphere + loops",
-		"subtitle": "Two images in one, recoloured",
-		"text": "The grainy surface comes from the lower-atmosphere image, the bright arches from "
-			+ "the loops image. Together they show the Sun the way many NASA pictures do. The "
-			+ "orange colours are chosen for the look; the pattern of bright and dark is real.",
+		"title": "Main view",
+		"subtitle": "All three images in one picture",
+		"text": "The three images below in one: the grainy lower atmosphere, the bright loops, and "
+			+ "the hot corona, which tints quiet regions redder and active ones whiter. Together "
+			+ "they show the Sun the way many NASA pictures do. The orange colours are chosen for "
+			+ "the look; the pattern of bright and dark is real.",
 		"look_for": "Bright arches over the grainy lower atmosphere: they gather above active "
 			+ "regions, where flares start.",
 		"terms": ["chromosphere", "loop", "active_region"],
-		"source": "SDO/AIA 304 Å and 171 Å, combined and recoloured",
+		"source": "SDO/AIA 304 Å, 171 Å and 193 Å, combined",
 		"legend": ["dim", "bright"],
 	},
 	"euv_304": {

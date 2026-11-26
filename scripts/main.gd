@@ -29,7 +29,7 @@ extends Node3D
 ##   --no-planets --no-sky-names   hide the planets / the names of galaxies in the sky
 ##   --play                  start time playback
 ##   --frames=<n>            frames to wait before --screenshot (default 40)
-##   --stats                 print frame rate and playback state every second
+##   --stats                 print frame rate, CPU/GPU render time and playback state every second
 
 signal current_changed(index: int)
 signal playing_changed(playing: bool)
@@ -351,8 +351,13 @@ func _process(delta: float) -> void:
 		_stats_clock += delta
 		if _stats_clock >= 1.0:
 			_stats_clock = 0.0
-			print("[stats] t=%.1fs fps=%d prepared=%s %d/%d playing=%s play_time=%s" % [
-				Time.get_ticks_msec() / 1000.0, Engine.get_frames_per_second(), prepared,
+			# fps is capped by vsync; the measured render times show the real cost.
+			var vp := get_viewport().get_viewport_rid()
+			RenderingServer.viewport_set_measure_render_time(vp, true)
+			print("[stats] t=%.1fs fps=%d cpu=%.2fms gpu=%.2fms prepared=%s %d/%d playing=%s play_time=%s" % [
+				Time.get_ticks_msec() / 1000.0, Engine.get_frames_per_second(),
+				RenderingServer.viewport_get_measured_render_time_cpu(vp),
+				RenderingServer.viewport_get_measured_render_time_gpu(vp), prepared,
 				prepare_done, prepare_total, playing,
 				Time.get_datetime_string_from_unix_time(int(play_time))])
 	if _args.has("screenshot") and _screenshot_frames < 0 and sun.snapshot != null:

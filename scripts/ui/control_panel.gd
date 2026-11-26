@@ -122,7 +122,7 @@ func _build() -> void:
 	# Header: title + style switch.
 	var head := HBoxContainer.new()
 	outer.add_child(head)
-	var title := UiKit.label("☀  The Sun, up close", 30, TEXT)
+	var title := UiKit.label("☀  Sun Viewer VR", 30, TEXT)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(title)
 	var set_s := func(i: int) -> void:
