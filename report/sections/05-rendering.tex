@@ -1,95 +1,86 @@
-%% ============================================================ RENDERING
-%% About 2 pages: the graphics core. For each layer: what it shows, the
-%% technique (named, with a citation), and the one decision that makes it
-%% work in VR. A layer-by-layer figure (surface only, + atmosphere, + corona,
-%% + field lines) is the most effective single figure for this section.
-%% Sources: docs/GRAPHICS_GUIDE.md (parts B-E) and HOW_IT_WORKS 4.3-4.7.
-%% Keep code to one or two short listings at most; equations and figures
-%% carry the ideas.
-
 \section{Rendering}
 \label{sec:rendering}
+For the real-time part of the system, we use Godot 4~\cite{godot}, a lightweight, open-source game engine with a modern graphics pipeline and VR support.
+Most importantly for us, it allows for complete freedom in the shaders, since all materials in the viewer are custom shaders.
+The user can choose between two styles: \emph{Explore}, which is a highly stylized view, and \emph{Science}, which shows the data through exact color tables with no post-processing.
+Two presets are available: \emph{Powerful} for desktop GPUs, and \emph{Performance} for laptops and lighter GPUs, which uses fewer field lines and cheaper shaders.
 
-\todo{One paragraph: engine (Godot 4, Forward+ / Mobile), all shaders custom
-and unshaded (lighting by hand), the two styles: \emph{Explore} (presentation,
-adds decoration) and \emph{Science} (the data through exact colour tables,
-nothing added). Quality presets Powerful / Performance.}
+In VR, both eyes are drawn in one pass, so everything a shader computes from the viewer's position has to start from the eye that is being drawn, otherwise the depth is lost.
+Additionally, since a head never keeps still, nothing should be smaller than a pixel, or it would flicker.
 
 \begin{figure*}[t]
   \centering
-  \placeholder{0.22\textwidth}{Layer by layer: (a) surface data only (Science),
-  (b) Explore surface, (c) + atmosphere and corona, (d) + field lines. Render
-  each with \texttt{--screenshot} (README.md in this folder lists the
-  options).}
-  \caption{\todo{Caption.}}
-  \Description{\todo{Describe the figure.}}
+  \begin{subfigure}{0.245\textwidth}
+    \includegraphics[width=\linewidth]{figures/layers_a}
+    \caption{Data only (Science)}
+  \end{subfigure}\hfill
+  \begin{subfigure}{0.245\textwidth}
+    \includegraphics[width=\linewidth]{figures/layers_b}
+    \caption{Explore surface}
+  \end{subfigure}\hfill
+  \begin{subfigure}{0.245\textwidth}
+    \includegraphics[width=\linewidth]{figures/layers_c}
+    \caption{+ atmosphere and corona}
+  \end{subfigure}\hfill
+  \begin{subfigure}{0.245\textwidth}
+    \includegraphics[width=\linewidth]{figures/layers_d}
+    \caption{+ field lines}
+  \end{subfigure}
+  \caption{The picture built up layer by layer, for 6 September 2017.
+  (a) The 171~\AA{} map through its standard color table, as in the Science style.
+  (b) The Explore surface, combining all three wavelengths.
+  (c) The atmosphere and the corona added on top.
+  (d) The field lines from the PFSS model.}
+  \Description{Four renderings of the same Sun from the same angle: a plain
+  yellow map, an orange stylized surface, the same surface with a glowing
+  corona around it, and finally with arcs of field lines.}
   \label{fig:layers}
 \end{figure*}
 
 \subsection{The surface}
 \label{sec:rendering-surface}
-%% GRAPHICS_GUIDE part B. No UV coordinates: longitude/latitude computed per
-%% pixel from the model-space position (no seam at the poles); transfer
-%% function and colour maps; cross-fading two snapshots; the Explore
-%% composite (three channels 304/171/193 A, tone curve, multi-scale detail
-%% enhancement in the spirit of MGN); relief by bump mapping from the data's
-%% gradient; parallax occlusion mapping for depth; mipmapped data read with
-%% textureGrad so nothing sparkles when the head moves; per-eye rays.
-\todo{Per-pixel spherical lookup; colour mapping; relief and parallax depth.}
-
-% A short listing can show the core idea, e.g. the per-pixel lookup:
-\begin{lstlisting}[language=gdshader]
-vec3 p = normalize(carrington_pos);       // point on the unit sphere
-float lon = atan(p.y, p.x);                // Carrington longitude
-float lat = asin(clamp(p.z, -1.0, 1.0));   // latitude
-vec2 uv = vec2(fract(lon / TAU), 0.5 - lat / PI);
-\end{lstlisting}
+The Sun is a sphere without texture coordinates.
+Longitude and latitude are computed per pixel instead, so there is no seam and no pinching at the poles.
+In the Science style, this value goes directly through the instrument's color table.
+In the Explore style, the three wavelengths are combined into one picture, with the hottest gas setting the color temperature, and detail is enhanced at several scales~\cite{morgan2014mgn}.
+Brightness is also used as height: bump mapping~\cite{blinn1978} gives the surface relief, and parallax occlusion mapping~\cite{tatarchuk2006pom} gives it depth for each eye.
+With motion turned on, the surface slowly boils, using gradient noise~\cite{perlin2002}.
 
 \subsection{Atmosphere and corona}
 \label{sec:rendering-corona}
-%% GRAPHICS_GUIDE C1-C3. Atmosphere: optically thin ray march through
-%% r = 1..1.3 from the 171 A map, scale height growing with brightness;
-%% prominences on polarity inversion lines (glow + absorption). Corona:
-%% volume ray march to ~4.5 R_sun, Baumbach electron density times 1/r^2
-%% sunlight, streamers from the open-field map, current-sheet stalks,
-%% coronal holes dark; early exits so it stays affordable in VR. Equation
-%% of the emission along a ray is worth showing.
-\todo{Optically thin emission along a ray; the density model~\cite{baumbach1937};
-what comes from data (open/closed map) and what is model.}
-%
-% \begin{equation}
-%   I = \int_\text{ray} n_e(\mathbf{x})\,\frac{1}{r(\mathbf{x})^2}\,\mathrm{d}s
-% \end{equation}
+The gas above the surface is optically thin: nothing in it blocks the light, so what we see is the sum of the light along each line of sight.
+Both the atmosphere and the corona are therefore rendered as ray marches that add up light $j$ along each ray:
+\begin{equation}
+  I = \int_\text{ray} j(\mathbf{x})\,\mathrm{d}s .
+\end{equation}
+The atmosphere reaches up to $1.3\,\Rsun$ and comes from the 171~\AA{} map: brighter regions glow higher up, and the edge of the Sun brightens by itself, because a ray grazing the edge runs through a lot of glowing gas.
+Prominences are thin sheets in the same ray march, placed where the surface field changes sign.
+They both glow and absorb, so they appear as dark filaments on the disk and as bright red prominences off the edge.
 
-\subsection{Field lines as ribbons}
+The corona reaches out to $4.5\,\Rsun$.
+Its brightness falls off with distance from the Sun according to a classic formula fitted to measurements made during total solar eclipses~\cite{baumbach1937}, and its shape comes from the PFSS model: streamers above closed field, thin stalks along the current sheet, and dark coronal holes where the field is open.
+So unlike the surface, the corona is a model and not an image.
+
+\subsection{Field lines}
 \label{sec:rendering-ribbons}
-%% GRAPHICS_GUIDE part D. GPU lines are 1 px wide: each line becomes a
-%% ribbon of two vertices per point, widened in the vertex shader
-%% perpendicular to the tangent and the view direction (correct per eye);
-%% glowing profile, additive blending (no sorting, bundles brighten like
-%% optically thin plasma); colour from the 171 A image at the footpoints;
-%% meshes built on worker threads and cached per snapshot. Interactive
-%% tracing: trilinear interpolation in a coarse B grid + RK4. Current sheet:
-%% marching squares on Br = 0 at the source surface, extruded outward.
-%% Moving plasma: GPU particles along the lines.
-\todo{Ribbon construction (a small diagram helps); blending; tracing.}
+Normal GPU lines would only be one pixel wide, so each field line is drawn as a ribbon that the vertex shader turns towards each eye.
+Ribbons never get thinner than about a pixel, and they glow with a bright core and a soft halo.
+They are added on top of each other, so dense bundles get brighter, like real glowing plasma.
+Their color comes from the 171~\AA{} image at their footpoints.
+The meshes are built on a worker thread and cached for each snapshot, so playback over time is smooth.
+When the user clicks on the surface, the viewer traces a new line through the coarse field in the snapshot, with a fourth-order Runge--Kutta integrator.
+The current sheet is built with marching squares~\cite{lorensen1987}, and small particles move along the lines to show the solar wind.
 
 \subsection{The sky and the planets}
 \label{sec:rendering-sky}
-%% GRAPHICS_GUIDE C6-C9; HOW_IT_WORKS 4.7. The sky in ICRS: rotation chain
-%% Orientation x Carrington axes x (ICRS -> Carrington, IAU rotation
-%% elements~\cite{archinal2011}); real star map (NASA SVS, Gaia) as an
-%% equirectangular texture with derivative-corrected mip selection at the
-%% RA seam; ~26 000 HYG stars as pixel-sized points; procedural fallback.
-%% Planets from JPL approximate Keplerian elements~\cite{jpl_approx}
-%% (Kepler's equation by Newton's method), log-squeezed distances, lit from
-%% the Sun in object space; labels give true distances in light time.
-\todo{Frame chain; star map and seam; planet positions and the honest
-non-linear scale.}
+The stars, the Milky Way and the planets are shown where they really were on the snapshot's date.
+They are turned with the Sun using the IAU definition of the Sun's rotation~\cite{archinal2011}, so they stay consistent with the data, also when the user turns the Sun.
+The background is NASA's Deep Star Maps 2020~\cite{svs_starmap}, based on Gaia~\cite{gaia2018dr2}, and the about 26\,000 brightest stars are drawn on top from the HYG catalog~\cite{hyg} as points.
+The planets' positions come from JPL's approximate orbital elements~\cite{jpl_approx}.
+True to scale, Neptune would be \SI{2}{\kilo\meter} away from the Sun in the room, so the distances are squeezed logarithmically and the planets are drawn much larger; each label gives the true distance in light travel time.
 
-\subsection{Tone mapping and post-processing}
+\subsection{Post-processing}
 \label{sec:rendering-post}
-%% GRAPHICS_GUIDE E3: HDR, AgX tone mapping, energy-conserving bloom;
-%% safe_color() against NaN pixels that bloom would smear over the screen
-%% (a real bug on AMD GPUs: a nice "lesson learned" for the paper).
-\todo{HDR pipeline and the picture controls.}
+Everything is rendered in high dynamic range.
+The Explore style adds a soft bloom and uses AgX tone mapping, while the Science style keeps a linear curve so the color tables stay exact.
+

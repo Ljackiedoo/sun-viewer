@@ -1,23 +1,13 @@
-%% ============================================================ LIMITATIONS & FUTURE WORK
-%% About 0.5 page. Reviewers trust a paper more when it states its limits
-%% plainly. docs/HOW_IT_WORKS.md section 8 has the list ready; group it into
-%% (a) physics / data, (b) what is decoration in Explore style, (c) system.
-%% Future work: one paragraph, concrete (e.g. MHD or NLFFF models, aiapy
-%% degradation correction, Quest standalone build, a user study).
-
 \section{Limitations and Future Work}
 \label{sec:limitations}
+The PFSS model assumes that no currents flow in the corona, so the twisted fields above active regions, where flares start, are only approximated.
+The magnetogram is built up over a whole solar rotation, so its far side and its poles are days to weeks old.
+The same goes for the far side of the EUV maps, and the filled-in polar cap is plausible texture, not an observation, which is why it is flagged.
 
-\paragraph{Model and data.}
-\todo{PFSS assumes no currents below the source surface; synoptic
-magnetograms are rotation averages, poles poorly observed; the far side of
-the EUV maps is days old; filled areas are plausible texture, not
-observations (flagged); the interactive tracer uses a coarser field.}
+In the Explore style, a lot is added for the look: the colors, the glow, the relief, the boiling surface, the shape of the corona (a model, not an image), the prominences (placed, not observed), and the moving plasma.
+The Science style shows only the data.
 
-\paragraph{What is decoration.}
-\todo{In Explore style: palette, glow, relief, noise detail, the corona's
-shape (a model, not images), prominences (placed, not observed), moving
-plasma, the sound. Science style shows only data.}
+For VR, the PC needs a VR runtime such as the Meta Quest Link app, and the viewer does not run directly on a standalone headset yet.
 
-\paragraph{Future work.}
-\todo{Concrete next steps.}
+There are a few clear next steps: a better model of the magnetic field, using Solar Orbiter more as its view of the poles gets better, a build that runs directly on a Quest, and a small user study to see how much people actually learn from it.
+The frame times also still have to be measured in VR and on machines with a dedicated GPU, since all timings so far come from one laptop.

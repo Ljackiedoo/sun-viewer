@@ -1,42 +1,23 @@
-%% ============================================================ INTRODUCTION
-%% About 1 page. The reader should know after this section: what problem,
-%% what you built, what is new or interesting about it, and what comes where.
-%% The usual shape:
-%%   1. Motivation (1 paragraph): why look at the Sun in 3-D at all? Space
-%%      weather, the 2017 flares, public understanding; the data exist but are
-%%      scattered (images from one side, models in scientific code).
-%%   2. The gap (1 paragraph): what existing viewers do and do not do
-%%      (2-D image browsers, field-line plots in Python, few immersive tools).
-%%   3. What you built (1 paragraph), pointing at the teaser figure.
-%%   4. Contributions: a bullet list, 3-5 items, each one sentence that a
-%%      reader could check in the paper. Then one sentence on the structure.
-%% Write the introduction last: it is easier once the rest exists.
-
 \section{Introduction}
 \label{sec:intro}
+For us on Earth, the Sun is a glowing disk in the sky.
+But it also holds a special place in our understanding of the universe: it is the only star close enough to observe in detail, and it is the source of the space weather that can affect satellites, radio communication and power grids.
+Most of what happens on the Sun is shaped by its magnetic field, so it is important to understand the surface and the magnetic field together, and how they change over time.
 
-\todo{Motivation. Why the Sun, why 3-D, why now.}
+Scientists have been observing the Sun for decades now, and the data are publicly available.
+However, these observations are scattered across different archives, and are usually images taken from one side of the Sun: from Earth, we never see the far side, and one of the poles only barely or not at all.
+At the same time, models of the magnetic field mostly live in scientific software that is not made for exploring.
 
-\todo{The gap: data and models exist, but seeing them together as one object
-in space and time is hard.}
-
-We present \project{} (\cref{fig:teaser}), \todo{one-paragraph description}.
+We present \project{} (\cref{fig:teaser}), a tool for visualizing the Sun and its magnetic field in 3-D and in VR.
+The user can walk around the Sun, follow field lines from the surface out into the corona, and play through a series of days to see how the surface and field change over time.
+Every date is built from real observations, and new dates can be downloaded from inside the application.
 
 Our contributions are:
 \begin{itemize}
-  \item \todo{An end-to-end pipeline from public archives (SDO, GONG, Solar
-    Orbiter) to self-contained per-date snapshots, robust to unavailable
-    data sources (\cref{sec:pipeline}).}
-  \item \todo{Whole-sphere EUV maps blended from images over $\pm$15 days,
-    with the never-observed polar cap filled by guided texture synthesis and
-    flagged (\cref{sec:pipeline-euv}).}
-  \item \todo{A real-time renderer for VR that combines the data with a
-    volumetric corona and atmosphere, field-line ribbons and the sky at its
-    true orientation (\cref{sec:rendering}).}
-  \item \todo{Interaction designed for VR: smooth time playback, tracing
-    one's own field lines, explanations for a lay audience
-    (\cref{sec:interaction}).}
+  \item A pipeline from public archives (SDO, GONG, Solar Orbiter) to self-contained snapshots per date, including maps of the whole solar surface (\cref{sec:pipeline}).
+  \item A real-time renderer for VR in Godot that combines the data with a volumetric corona, depth-based shading, glowing field lines, and a background map of planets and stars (\cref{sec:rendering}).
+  \item Interaction designed for VR and for a general audience: time playback, tracing your own field lines, and general explanations (\cref{sec:interaction}).
 \end{itemize}
 
-\todo{One sentence: \cref{sec:related} reviews \dots, \cref{sec:overview}
-gives an overview, \dots}
+\cref{sec:related} reviews related work, \cref{sec:overview} gives an overview of the system, \cref{sec:pipeline} describes the Python data pipeline, \cref{sec:rendering} the Godot renderer, and \cref{sec:interaction} the interactions.
+\cref{sec:results} shows results and some checks of the system, and \cref{sec:limitations} discusses its limitations.

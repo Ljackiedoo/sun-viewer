@@ -16,7 +16,7 @@
   % sources
   \node[data] (aia)  {SDO/AIA\\EUV images};
   \node[data, below=of aia] (mag) {GONG / HMI\\magnetograms};
-  \node[data, below=of mag] (solo) {Solar Orbiter,\\STEREO-A};
+  \node[data, below=of mag] (solo) {Solar Orbiter\\(from 2025)};
 
   % offline pipeline
   \node[proc, right=of mag, yshift=12mm] (fetch) {fetch\\(cache, retries,\\fallbacks)};

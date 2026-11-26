@@ -1,47 +1,34 @@
-%% ============================================================ SYSTEM OVERVIEW
-%% About 0.75 page, built around one full-width diagram. A reader who only
-%% reads this section and looks at the figure should understand the whole
-%% system. Sources: docs/HOW_IT_WORKS.md sections 1, 2 and 6.
-%% Key points to make:
-%%   - Two halves that never run at the same time on the same data: OFFLINE
-%%     (Python: seconds to minutes per date, where the science libraries are)
-%%     and REAL TIME (Godot: a frame every ~14 ms for VR). Why: the PFSS solve,
-%%     tracing ~1450 lines and blending ~40 images take tens of seconds.
-%%   - The contract between them: a snapshot folder = one .npy array per
-%%     quantity + manifest.json (date, Carrington rotation, L0/B0, layers).
-%%   - Carrington coordinates everywhere: data are never converted; one node
-%%     turns the Sun to the date's Earth view.
-%%   - The viewer can start the pipeline itself ("Get new data").
-%% A table of design decisions (HOW_IT_WORKS section 6) fits well here or in
-%% the implementation part of the results; keep 4-6 rows.
-
 \section{System Overview}
 \label{sec:overview}
 
 \begin{figure*}[t]
   \centering
   \resizebox{\textwidth}{!}{\input{figures/overview}}
-  \caption{\project{} in two halves. Offline, a Python pipeline downloads
+  \caption{\project{} in two parts. A Python pipeline downloads
   observations, computes the magnetic-field model and writes a
-  \emph{snapshot}: one array per quantity plus a manifest. In real time, the
+  \emph{snapshot}. In real time, the
   Godot viewer loads snapshots, draws them with custom shaders and handles
-  interaction on the desktop or in VR. \todo{adjust the boxes to what you
-  describe in the text}}
+  interaction on the desktop or in VR.}
   \Description{A diagram: data archives feed a Python pipeline, which writes
   snapshot folders, which the Godot viewer loads and renders to a desktop
   window or a VR headset.}
   \label{fig:overview}
 \end{figure*}
 
-\todo{Walk through \cref{fig:overview} from left to right, one paragraph per
-stage.}
+The system has two parts (\cref{fig:overview}).
+The first part is a Python pipeline that downloads observations from public archives.
+These are SDO/AIA EUV images from the Joint Science Operations Center (JSOC), GONG synoptic magnetograms from the National Solar Observatory (NSO), and, from 2025 on, Solar Orbiter EUI images from the ESA Solar Orbiter Archive (SOAR).
+The magnetogram is used to compute a PFSS model of the coronal magnetic field, in which field lines are then traced, and the EUV images are blended into maps of the whole sphere.
+The scientific libraries used are SunPy~\cite{sunpy2020}, astropy, and sunkit-magex.
+Everything is written to disk as a \emph{snapshot} for the given date: a folder with one NumPy array per quantity and a \file{manifest.json} with metadata.
 
-\paragraph{The snapshot.}
-\todo{The data contract between the halves; why plain arrays (readable in a
-notebook and in Godot, one file per quantity); the texture convention
-(plate carr\'ee, Carrington longitude).}
+The second part is a Godot viewer that loads snapshots, draws them with custom shaders and handles interaction.
+Godot natively cannot read NumPy files, so a small reader (\file{npy.gd}) parses the header of each \file{.npy} file and copies the raw bytes into textures and arrays.
+The viewer can start this pipeline from the headset, so new dates can be added on runtime.
 
-\paragraph{One coordinate frame.}
-\todo{Everything in Carrington coordinates; only two transforms place the Sun
-in the room (orientation for the date, axis swap). The sky and planets use
-the same chain plus the IAU rotation of the Sun (\cref{sec:rendering-sky}).}
+We split the system this way because the two parts have very different time budgets.
+Building a snapshot takes up to a few minutes, while the VR headset needs a new frame every \SI{14}{\milli\second} or less.
+The split allows the headset to render while python is busy downloading in the background.
+
+All data are stored in Carrington coordinates, a frame that rotates with the Sun, so a point on the surface keeps its coordinates from one day to the next.
+The viewer uses a single transform to rotate the Sun so that the side that faced Earth on that date faces the user.

@@ -1,40 +1,23 @@
-%% ============================================================ RELATED WORK
-%% About 0.5-0.75 page. Not a list of summaries: group the work into a few
-%% themes (one paragraph each) and end each paragraph with how your system
-%% relates ("unlike X, we ..."; "we build on Y for ..."). 15-30 references in
-%% total is normal for a paper of this length.
-%% Every entry in references.bib was written from memory: check authors,
-%% pages and year on NASA ADS (ui.adsabs.harvard.edu) or the publisher, and
-%% add the DOI, before handing in.
-
 \section{Related Work}
 \label{sec:related}
 
 \paragraph{Solar data and viewers.}
-\todo{The instruments: SDO~\cite{pesnell2012sdo} with AIA~\cite{lemen2012aia}
-and HMI~\cite{scherrer2012hmi}, GONG~\cite{harvey1996gong}, Solar Orbiter
-EUI~\cite{rochus2020eui}. Viewers: Helioviewer~\cite{helioviewer} and
-JHelioviewer~\cite{mueller2017jhv} show images and some 3-D context; the
-analysis tools in SunPy~\cite{sunpy2020}. Coordinate systems for solar
-data~\cite{thompson2006coordinates}. How we differ: whole sphere, field
-model and images together, immersive, aimed also at non-experts.}
+Our data come from the Solar Dynamics Observatory (SDO)~\cite{pesnell2012sdo} with its AIA~\cite{lemen2012aia} and HMI~\cite{scherrer2012hmi} instruments, from the GONG network~\cite{harvey1996gong}, and from the EUI instrument on Solar Orbiter~\cite{rochus2020eui}.
+The usual ways to look at these data are Helioviewer~\cite{helioviewer} in the browser and JHelioviewer~\cite{mueller2017jhv} on the desktop, which show images over time and can also place them in 3-D.
+Analysis is usually done in Python with SunPy~\cite{sunpy2020}.
+These tools are made for people who already know what they are looking at though.
+Our system is closer to an experience: the full sphere with the magnetic field around it, at room scale in VR.
 
-\paragraph{Models of the coronal magnetic field.}
-\todo{PFSS~\cite{altschuler1969,schatten1969,schrijver2003pfss}, the
-implementation we use~\cite{stansby2020pfsspy}. Why PFSS and not MHD or NLFFF
-models: speed, needs only a magnetogram; its known limits
-(\cref{sec:limitations}).}
+\paragraph{The coronal magnetic field.}
+The magnetic field above the surface cannot be measured directly, so it has to be computed from the measured field at the surface.
+We use the potential-field source-surface (PFSS) model~\cite{altschuler1969,schatten1969,schrijver2003pfss}, as implemented in sunkit-magex (formerly pfsspy~\cite{stansby2020pfsspy}).
+More complete models exist, such as magnetohydrodynamic or force-free models, but they take much longer to compute and need more input.
+PFSS is the common choice for showing the large-scale structure of the field.
 
-\paragraph{Rendering techniques we build on.}
-\todo{Bump mapping~\cite{blinn1978}, parallax occlusion
-mapping~\cite{tatarchuk2006pom}, gradient noise~\cite{perlin1985,perlin2002},
-illuminated / ribbon field lines~\cite{stalling1997}, marching
-squares~\cite{lorensen1987}, tone mapping~\cite{reinhard2002}, texture
-synthesis~\cite{efros2001quilting} and Poisson
-blending~\cite{perez2003poisson}, multi-scale enhancement of solar
-images~\cite{morgan2014mgn}; a general reference is
-\cite{akenine2018rtr}.}
+\paragraph{Rendering.}
+The rendering builds on standard real-time graphics techniques~\cite{akenine2018rtr}: bump mapping~\cite{blinn1978} and parallax occlusion mapping~\cite{tatarchuk2006pom} for the surface, gradient noise~\cite{perlin1985,perlin2002} for small-scale detail, glowing lines in the spirit of illuminated field lines~\cite{stalling1997}, and marching squares~\cite{lorensen1987} for the current sheet.
+For the polar caps, we use image quilting~\cite{efros2001quilting} and Poisson blending~\cite{perez2003poisson}.
 
-\paragraph{Immersive scientific visualisation.}
-\todo{VR for scientific data~\cite{vandam2000}; planetarium-style software
-for the sky; what is known about VR for learning. What we take from it.}
+\paragraph{VR for science.}
+VR has been used for scientific visualization for a long time~\cite{vandam2000}, mainly because depth and scale are much easier to understand when you can move around an object.
+That is also the main reason for using VR here.

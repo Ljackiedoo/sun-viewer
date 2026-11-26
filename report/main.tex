@@ -1,16 +1,9 @@
-%% Report in ACM "sigconf" format used for SIGGRAPH papers.
-%% Build:  latexmk -pdf main.tex      (or pdflatex, bibtex, pdflatex, pdflatex)
-%% See README.md in this folder for how the template is organised.
-%%
-%% `nonacm` drops the ACM copyright block and the "ACM Reference Format"
-%% box, which only make sense for a paper ACM actually publishes.
-%% For a draft with line numbers (handy for your supervisor's comments):
-%%   \documentclass[sigconf,nonacm,review]{acmart}
 \documentclass[sigconf,nonacm]{acmart}
 
 % ---------------------------------------------------------------- packages
 % acmart already loads: graphicx, xcolor, booktabs, hyperref, amsmath, natbib.
 \usepackage{subcaption}            % (a)/(b) sub-figures
+\DeclareGraphicsExtensions{.jpg,.png}   % prefer the JPEG copies: PNG embedding is slow
 \usepackage{listings}              % short code excerpts
 \usepackage{siunitx}               % numbers with units: \SI{14}{\milli\second}
 \usepackage{tikz}                  % the system-overview diagram
@@ -30,7 +23,7 @@
   \fbox{\parbox[c][#1][c]{\dimexpr\linewidth-2\fboxsep-2\fboxrule}{\centering\small\color{gray}#2}}}
 
 \newcommand{\Rsun}{\ensuremath{R_\odot}}          % solar radius
-\newcommand{\project}{\textsc{Sun Viewer}}        % the system's name, written the same everywhere
+\newcommand{\project}{\textsc{Sun Viewer VR}}        % the system's name, written the same everywhere
 % File and function names in typewriter type, which may break after / . _
 % (long paths in narrow columns). Write _ plainly: \file{build_snapshot.py}
 \DeclareUrlCommand\file{\urlstyle{tt}}
@@ -54,52 +47,45 @@
 
 \title{\project: An Immersive, Data-Driven View of the Sun's Surface,
   Magnetic Field and Surroundings}
-% Alternatives: "Walking Around the Sun: ...", "Real Sun Data in Virtual Reality".
-% SIGGRAPH titles name the thing and its key idea in one line.
 
-\author{\todo{Your Name}}
+\author{Samuel Remmers}
+
 \affiliation{%
-  \institution{\todo{University}}
-  \department{\todo{Department}}
-  \city{\todo{City}}
-  \country{\todo{Country}}}
-\email{you@university.edu}   % TODO: plain text only (no commands inside \email)
+  \institution{Heidelberg University}
+  \country{Germany}}
+\affiliation{%
+  \institution{Wellington University}
+  \country{New Zealand}}
 
-\renewcommand{\shortauthors}{\todo{Your Name}}
+\renewcommand{\shortauthors}{S.R.}
 
 % ---------------------------------------------------------------- abstract
 % 150-200 words, one paragraph, no citations, no figures. Five sentences is
 % a good shape: (1) the problem, (2) what you built, (3) how, in one breath,
 % (4) what it achieves / how you checked it, (5) why it matters.
 \begin{abstract}
-\todo{Problem: real observations of the Sun are images from one side plus
-models that live in scientific software; they are hard to experience as one
-three-dimensional object.}
-We present \project, a system that turns public solar observations into an
+Real observations of the Sun are usually images taken from one side, and models of its magnetic field live in scientific software.
+This makes it hard to experience the Sun as a three-dimensional object.
+We present \project{}, a system that turns public solar observations into an
 interactive, explorable Sun on the desktop and in virtual reality.
-\todo{How: an offline Python pipeline builds per-date ``snapshots'' (EUV maps
-around the whole sphere, a PFSS model of the coronal field, traced field
-lines); a Godot renderer draws them in real time with custom shaders, adds
-the corona, the night sky and the planets at their true positions, and lets
-the user play through time.}
-\todo{Results: frame rate in VR, accuracy checks (tracer, ephemeris).}
-\todo{Why it matters: teaching / outreach / quick look for scientists.}
+Especially in VR, the user can walk around the Sun, look at its surface and magnetic field from every side, and see how active regions and coronal holes evolve over days.
+\project{} has two parts: a Python pipeline that builds per-date snapshots of the Sun's surface and magnetic field (EUV maps of the whole sphere, a PFSS model of the coronal field, traced field lines),
+and a Godot renderer that draws them in real time with custom shaders, adds the corona, the night sky and the planets, and lets the user play through time.
+The system is meant for teaching and outreach, and as a quick way for scientists to look at the solar surface and magnetic field together.
 \end{abstract}
 
 % ---------------------------------------------------------------- classification
 % Pick 2-4 concepts at https://dl.acm.org/ccs (the tool there also generates
 % the CCSXML block; the \ccsdesc lines alone are enough for this report).
 \ccsdesc[500]{Computing methodologies~Rendering}
-\ccsdesc[500]{Human-centered computing~Scientific visualization}
-\ccsdesc[300]{Computing methodologies~Virtual reality}
-\ccsdesc[100]{Applied computing~Astronomy}
+\ccsdesc[400]{Human-centered computing~Scientific visualization}
+\ccsdesc[300]{Human-centered computing~Virtual reality}
+\ccsdesc[200]{Applied computing~Astronomy}
 
 \keywords{solar visualization, virtual reality, real-time rendering, PFSS,
-coronal magnetic field, volume rendering, procedural noise}
+coronal magnetic field, volume rendering, Godot}
 
 % ---------------------------------------------------------------- teaser
-% The image a reader sees first: the most striking honest picture of the
-% system. One sentence of caption says what it is, a second what to notice.
 \begin{teaserfigure}
   \centering
   \begin{subfigure}{0.495\textwidth}
@@ -108,11 +94,9 @@ coronal magnetic field, volume rendering, procedural noise}
   \begin{subfigure}{0.495\textwidth}
     \includegraphics[width=\linewidth]{figures/teaser_system}
   \end{subfigure}
-  \caption{The Sun on 6 September 2017, the day of the largest flare of solar
-  cycle 24, in \project. Left: extreme-ultraviolet surface maps wrapped
+  \caption{The Sun on 6 September 2017 in \project. Left: The explore view, made up ofextreme-ultraviolet surface maps wrapped
   around the whole sphere, magnetic field lines from a potential-field model,
-  and the corona. Right: the same Sun among the planets at their true
-  directions on that date, in front of a real star map.}
+  and the corona. Right: the same Sun among the planets and a star map}
   \Description{Two renderings: a glowing orange Sun with arcs of field lines,
   and a wider view of the Sun with the orbits of the planets around it.}
   \label{fig:teaser}
@@ -132,12 +116,9 @@ coronal magnetic field, volume rendering, procedural noise}
 \input{sections/09-conclusion}
 
 \begin{acks}
-\todo{Thank your supervisor. Data credits (keep): SDO data courtesy of
-NASA/SDO and the AIA and HMI science teams; GONG data from NSO/GONG; Solar
-Orbiter EUI data courtesy of ESA \& NASA and the EUI consortium; the star map
-from NASA/Goddard Space Flight Center Scientific Visualization
-Studio~\cite{svs_starmap} with Gaia data from ESA/Gaia/DPAC; star positions
-from the HYG database~\cite{hyg}.}
+SDO data are courtesy of NASA/SDO and the AIA and HMI science teams, GONG data of NSO/GONG, and Solar
+Orbiter EUI data of ESA \& NASA and the EUI consortium. The star map is from the NASA/Goddard Space Flight Center Scientific Visualization
+Studio~\cite{svs_starmap}, with Gaia data from ESA/Gaia/DPAC, and the star positions are from the HYG database~\cite{hyg}.
 \end{acks}
 
 \bibliographystyle{ACM-Reference-Format}

@@ -1,85 +1,62 @@
-%% ============================================================ DATA PIPELINE
-%% About 1.5 pages. For each stage: the problem, the idea, the key choice and
-%% why. Equations where they say something precisely (the PFSS boundary
-%% conditions, the blending weights); no code. Numbers belong here (grid
-%% sizes, how many lines, how long it takes).
-%% Sources: docs/HOW_IT_WORKS.md section 3 (3.1-3.8), python/sunpipe/config.py
-%% for every parameter value.
-
 \section{Data Pipeline}
 \label{sec:pipeline}
+The data pipeline goes from public archives to a self-contained snapshot for a given date.
+\file{build_snapshot.py} runs the stages below for one date or for a series of dates, for example one snapshot per day over a week.
+All tunable parameters are collected in \file{config.py}.
 
-\todo{One paragraph: \file{build_snapshot.py} runs the stages below for one
-date or a series; what goes in, what comes out, how long it takes.}
-
-\subsection{Fetching data robustly}
+\subsection{Fetching data}
 \label{sec:pipeline-fetch}
-%% fetch.py: local cache; retries; GONG -> HMI synoptic fallback; a host that
-%% timed out is remembered for an hour (down_hosts.json) so the next requests
-%% go to the alternative at once; slow VSO exports with long timeouts;
-%% optional observers (Solar Orbiter, STEREO) are skipped if unavailable.
-\todo{Sources and fallbacks; why robustness matters for a tool that
-downloads on demand.}
+\file{fetch.py} downloads the data (SDO/AIA, GONG, Solar Orbiter) into a local cache, so a file is only downloaded once and can be reused forwhen the neighboring snapshots of a series need it.
+In case a host is slow or down, each download is retried a few times.
+If GONG is unavailable, the HMI synoptic map from JSOC is used instead to provide the necessary magnetic field data.
+This is however a rotation average, so its near side can be up to two weeks old.
 
-\subsection{The magnetic field: PFSS}
+\subsection{The magnetic field}
 \label{sec:pipeline-pfss}
-%% magnetogram.py, pfss_model.py: synoptic map -> 360x180 boundary; PFSS:
-%% B = -grad(phi), Laplace's equation between the surface and the source
-%% surface at r_ss = 2.5 R_sun, where the field is forced radial. Coarse B
-%% grid exported for the interactive tracer.
-\todo{The model in two sentences and one equation; the parameter
-$r_\mathrm{ss}$; what the model gives us (open/closed field, current sheet).}
-%
-% \begin{equation}
-%   \nabla^2 \Phi = 0, \quad \mathbf{B} = -\nabla\Phi, \quad
-%   B_r(\Rsun) = B_r^\mathrm{obs}, \quad \Phi(r_\mathrm{ss}) = 0
-% \end{equation}
+The PFSS model computes the coronal magnetic field from a GONG synoptic magnetogram, a map of the radial field at the surface over one full solar rotation.
+It assumes that no electric currents flow between the surface and a source surface at $r_\mathrm{ss} = 2.5\,\Rsun$, so the field is the gradient of a potential $\Phi$, and that the field is radial at the source surface:
+\begin{equation}
+  \nabla^2 \Phi = 0, \quad \mathbf{B} = -\nabla\Phi, \quad
+  B_r(\Rsun) = B_r^\mathrm{obs}, \quad \Phi(r_\mathrm{ss}) = 0
+\end{equation}
+Here $\mathbf{B}$ is the magnetic field, $B_r$ its radial component, and $B_r^\mathrm{obs}$ the radial field observed in the GONG magnetogram, which the model matches at the solar surface $r = \Rsun$.
+We trace 1450 field lines in this field.
+Most of them start just above the surface, some spread evenly and some placed where the field is strong, so active regions get more lines.
+The rest start just below the source surface, to also catch the open field lines that reach out into the heliosphere.
+Each line is classified as closed (both ends on the surface) or open, and we also store a map of where the surface field is open, which marks the coronal holes.
+A coarse copy of $\mathbf{B}$ is stored in the snapshot as well, so the viewer can trace new lines itself.
 
-\subsection{Field lines}
-\label{sec:pipeline-lines}
-%% fieldlines.py: three seeding strategies (uniform, flux-weighted, from the
-%% source surface), what each shows; ~1450 lines; open/closed classification.
-\todo{Seeding and why three strategies.}
-
-\subsection{Extreme-ultraviolet maps around the whole sphere}
+\subsection{Maps of the full sphere}
 \label{sec:pipeline-euv}
-%% euv.py: ~15 dates per wavelength (+-15 days, every 2 days); per texel:
-%% differential rotation, projection into each image, mu = cos(viewing
-%% angle); centre-to-limb correction; gain matching chained in time;
-%% blending in log brightness with weights mu^3 exp(-age/5 d), two bands
-%% (smooth part averaged, fine detail from the single best view, weights^30);
-%% the day's own image on top where mu >= 0.5. A figure showing one input
-%% image, the blend weights, and the final map works very well here.
-\todo{The blending scheme; write the weight as an equation.}
-%
-% \begin{equation}
-%   w_i = \mu_i^3 \, e^{-|t_i - t_0| / \tau}, \qquad \tau = \SI{5}{days}
-% \end{equation}
+The observation on one particular date only gives a front view of the Sun.
+To create a whole-sphere map, we blend images from about 15 dates around the target date (every 2 days within $\pm 15$ days): as seen from Earth, the Sun rotates once every 27 days, so the far side faced Earth about two weeks earlier or later.
+For each texel of the map, we apply differential rotation to find where it appears in each image, and compute the cosine of the viewing angle $\mu$ (1 at the disk center, 0 at the limb).
+Pixels with $\mu < 0.1$ are dropped, and the images are corrected for limb brightening and matched in brightness to their neighbors in time.
+The blending is done in log brightness, with weights
+\begin{equation}
+  w_i = \mu_i^3 \, e^{-|t_i - t_0| / \tau}, \qquad \tau = \SI{5}{days},
+\end{equation}
+so face-on and recent views dominate.
+Here $w_i$ is the weight of image $i$, $\mu_i$ is the viewing-angle cosine of the texel in that image, $t_i$ is the image's observation time, and $t_0$ is the target date.
+Only the smooth part of the map is averaged like this; the fine detail is taken from the single best view, since small structures change within hours and averaging them over days would blur them.
+Finally, the image of the date itself is laid on top wherever it sees the surface well (i.e., $\mu > 0.5$), so the Earth-facing side shows exactly what was observed that day.
 
-\begin{figure}[t]
-  \centering
-  \placeholder{0.45\linewidth}{EUV map construction: (a) one AIA image, (b)
-  its coverage on the map, (c) the blended whole-sphere map. Make with
-  \texttt{validate\_snapshot.py --png} or matplotlib.}
-  \caption{\todo{Caption.}}
-  \Description{\todo{Describe the figure for screen readers.}}
-  \label{fig:euv}
-\end{figure}
-
-\subsection{Filling what no telescope saw}
+\subsection{Filling the holes}
 \label{sec:pipeline-holefill}
-%% holefill.py: ~1% of the sphere (a polar cap) is never seen from Earth's
-%% orbit. Flatten to a local equal-area map; large scale from a fit against
-%% the magnetic model, continued into the hole by Laplace's equation; small
-%% scale by image quilting from the ring around it, same field type
-%% preferred; Poisson blending for the seams; every filled texel flagged
-%% (_synthetic mask) and shown on request. compare_holefill.py evaluates it
-%% by hiding real data.
-\todo{The method in steps; how it is evaluated (\cref{sec:results}).}
+Now the only thing missing are the polar caps.
+Earth's orbit is tilted against the Sun's equator, so one pole is always tilted towards us and the other away.
+The pole tilted towards Earth is only seen at a grazing angle, which is why the cutoff above is as low as $\mu = 0.1$: these views get very little weight wherever something better exists, but near this pole they are the only real data.
+
+The other pole is never seen at all.
+From 2025 on, Solar Orbiter's inclined orbit lets it see the polar regions, so where its images exist, we use them to cover the missing area.
+Whatever is still missing (especially pre-2025) is filled with guided texture synthesis.
+The large-scale brightness is predicted from the magnetic model in a ring around the hole, the small-scale texture is copied in patches from that ring (image quilting~\cite{efros2001quilting}), preferring the same field type.
+Poisson blending~\cite{perez2003poisson} hides the seams around the edges.
+Since this is a reconstruction and not an observation, every filled texel is flagged in a mask and can be shown in the viewer.
 
 \subsection{The snapshot}
 \label{sec:pipeline-snapshot}
-%% export.py: what files a snapshot contains, the resolution modes ("data
-%% saver", standard, "extra sharp" 4096x2048), sizes on disk. A small table
-%% (file, shape, meaning) is useful for whoever continues the project.
-\todo{Contents and sizes; resolution modes.}
+A snapshot contains a $2048 \times 1024$ map for each EUV wavelength (171, 193 and 304~\AA) together with the age of the data and the mask of filled texels, the magnetic field at the surface and at the source surface, the open-field map, the coarse field grid, and the field lines.
+The field lines are stored flat (all points in one array, plus the offsets where each line starts), so the Godot viewer can read them without any parsing.
+A standard snapshot is about \SI{47}{\mega\byte}.
+There is also a ``data saver'' mode with fewer images and lines, and an ``extra sharp'' mode with $4096 \times 2048$ maps.

@@ -1,6 +1,3 @@
-\todo{Thank your supervisor. Data credits (keep): SDO data courtesy of
-NASA/SDO and the AIA and HMI science teams; GONG data from NSO/GONG; Solar
-Orbiter EUI data courtesy of ESA \& NASA and the EUI consortium; the star map
-from NASA/Goddard Space Flight Center Scientific Visualization
-Studio~\cite{svs_starmap} with Gaia data from ESA/Gaia/DPAC; star positions
-from the HYG database~\cite{hyg}.}
+SDO data are courtesy of NASA/SDO and the AIA and HMI science teams, GONG data of NSO/GONG, and Solar
+Orbiter EUI data of ESA \& NASA and the EUI consortium. The star map is from the NASA/Goddard Space Flight Center Scientific Visualization
+Studio~\cite{svs_starmap}, with Gaia data from ESA/Gaia/DPAC, and the star positions are from the HYG database~\cite{hyg}.

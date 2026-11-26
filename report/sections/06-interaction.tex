@@ -1,36 +1,27 @@
-%% ============================================================ INTERACTION AND VR
-%% About 0.75 page. What the user can do and why it is designed that way.
-%% Sources: HOW_IT_WORKS 4.7 (the interface) and 5.2-5.4; GRAPHICS_GUIDE E4-E6.
-%% Points worth making:
-%%   - One panel, built in code, used on the desktop and on a quad in VR;
-%%     no popups (awkward with a laser pointer); big steppers and sliders.
-%%   - Time: snapshots of a series are loaded and prebuilt, then played
-%%     continuously: rotation slerped, textures and lines cross-faded.
-%%   - Pointing at the Sun reads out the data under the pointer; clicking
-%%     traces a new field line live (RK4 in the coarse grid).
-%%   - Teaching: layer explanations, "what to look for", terms that unfold,
-%%     interesting regions labelled automatically, notable events.
-%%   - VR comfort and presence: scale and start position (inside the
-%%     corona), per-eye depth, haptics, fading the floor, field lines fading
-%%     at the eye; the (artistic) sound of the Sun.
-%% A figure with the panel and a VR view (--stereo screenshot) fits here.
-
-\section{Interaction and Virtual Reality}
+\section{Interaction}
 \label{sec:interaction}
+In VR, the user starts inside the corona, with the Sun in front of them and field lines arching over their head.
+They can walk around with the left stick, grab the Sun with one hand to move and turn it, or with both hands to scale it.
+On the desktop, the camera orbits around the Sun with the mouse.
 
-\todo{Navigation and the panel.}
+All settings are in one panel (\cref{fig:vr}), which is the same on the desktop and in VR, where it floats in front of the user and is used with a laser pointer.
+Pointing at the Sun shows the value of the data under the pointer, and clicking on it traces a new field line from that point.
 
-\todo{Time playback.}
+For time, the user picks a series of snapshots and plays it like a film.
+The rotation is interpolated and the textures and field lines cross-fade, so the Sun changes smoothly from one day to the next.
+Gaps of more than four days are skipped instead of interpolated, since too much would change in between.
 
-\todo{Probing and tracing field lines.}
+Since the viewer is also meant for a general audience, every layer has a short explanation and a ``what to look for'' text with it.
+Interesting regions (active regions and coronal holes) can be labelled on the Sun, and notable events like the X9.3 flare of 6 September 2017 are shown when the timeline is close to them.
 
-\todo{Explanations for a lay audience.}
-
-\begin{figure}[t]
+\begin{figure*}[t]
   \centering
-  \placeholder{0.5\linewidth}{The control panel next to the Sun, or a stereo
-  pair from the VR rig (\texttt{--stereo --screenshot=\dots}).}
-  \caption{\todo{Caption.}}
-  \Description{\todo{Describe the figure.}}
+  \includegraphics[width=\textwidth]{figures/panel}
+  \caption{The viewer on the desktop. The panel on the right lists the layers and explains the one that is shown. 
+  On the Sun, interesting
+  regions are labelled, and the X9.3 flare of the day is marked where it
+  happened. In VR, the same panel floats in front of the user.}
+  \Description{The Sun with field lines and small text labels on its surface,
+  next to a dark panel with a list of layers and an explanation text.}
   \label{fig:vr}
-\end{figure}
+\end{figure*}
