@@ -20,15 +20,17 @@ The first part is a Python pipeline that downloads observations from public arch
 These are SDO/AIA EUV images from the Joint Science Operations Center (JSOC), GONG synoptic magnetograms from the National Solar Observatory (NSO), and, from 2025 on, Solar Orbiter EUI images from the ESA Solar Orbiter Archive (SOAR).
 The magnetogram is used to compute a PFSS model of the coronal magnetic field, in which field lines are then traced, and the EUV images are blended into maps of the whole sphere.
 The scientific libraries used are SunPy~\cite{sunpy2020}, astropy, and sunkit-magex.
+All data are stored in Carrington coordinates, a frame that rotates with the Sun, so a point on the surface keeps its coordinates from one day to the next.
 Everything is written to disk as a \emph{snapshot} for the given date: a folder with one NumPy array per quantity and a \file{manifest.json} with metadata.
 
 The second part is a Godot viewer that loads snapshots, draws them with custom shaders and handles interaction.
 Godot natively cannot read NumPy files, so a small reader (\file{npy.gd}) parses the header of each \file{.npy} file and copies the raw bytes into textures and arrays.
 The viewer can start this pipeline from the headset, so new dates can be added on runtime.
+The viewer uses a single transform to rotate the Sun so that the side that faced Earth on that date faces the user.
 
 We split the system this way because the two parts have very different time budgets.
 Building a snapshot takes up to a few minutes, while the VR headset needs a new frame every \SI{14}{\milli\second} or less.
 The split allows the headset to render while python is busy downloading in the background.
 
-All data are stored in Carrington coordinates, a frame that rotates with the Sun, so a point on the surface keeps its coordinates from one day to the next.
-The viewer uses a single transform to rotate the Sun so that the side that faced Earth on that date faces the user.
+
+

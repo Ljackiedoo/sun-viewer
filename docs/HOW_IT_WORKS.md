@@ -1,10 +1,9 @@
 # How the Sun Viewer works
 
 This document explains the whole project in one place: what each part does,
-why it is built that way, and how the parts fit together. It is meant to be
-read from top to bottom once (about an hour), then used as a map. The
-rendering side is explained in much more detail, line by line, in
-[GRAPHICS_GUIDE.md](GRAPHICS_GUIDE.md).
+why it was built that way, and how the parts fit together. Read it once from
+top to bottom (about an hour), then use it as a map. The rendering is explained
+in much more detail in [GRAPHICS_GUIDE.md](GRAPHICS_GUIDE.md).
 
 Contents
 
@@ -15,23 +14,19 @@ Contents
 5. [Following things through the whole system](#5-following-things-through-the-whole-system)
 6. [Why it is built this way](#6-why-it-is-built-this-way)
 7. [Where to change what](#7-where-to-change-what)
-8. [Limitations to state in a write-up](#8-limitations-to-state-in-a-write-up)
-9. [Glossary](#9-glossary)
+8. [Glossary](#8-glossary)
 
 ---
 
 ## 1. The big picture
 
-The viewer shows the Sun on a chosen date, built from real observations:
+The viewer shows the Sun on a chosen date, built from real observations: its
+surface in extreme ultraviolet (SDO/AIA, 171, 193 and 304 Å) wrapped all the
+way around the sphere, the magnetic field above it from a PFSS model (drawn as
+glowing field lines, plus the corona and current sheet the model predicts),
+and a series of snapshots that can be played like a film.
 
-- the **surface** in extreme ultraviolet (SDO/AIA images, 171 / 193 / 304 Å),
-  wrapped all the way around the sphere,
-- the **magnetic field** above it: a model (PFSS) computed from a magnetogram,
-  drawn as glowing field lines, plus the corona and the heliospheric current
-  sheet that the model predicts,
-- **time**: a series of snapshots that can be played like a film.
-
-The project has two halves that never run at the same time on the same data:
+The project has two halves:
 
 ```
           OFFLINE (Python, seconds to minutes per date)              REAL TIME (Godot, 72+ frames per second)
@@ -41,16 +36,14 @@ The project has two halves that never run at the same time on the same data:
     AIA, SolO)    physics + images            manifest.json)       interact, play
 ```
 
-**Why two halves?** The physics (solving the PFSS model, tracing 1 450 field
-lines, blending 40 images onto a sphere) takes tens of seconds. A VR headset
-needs a new frame every 14 ms. So everything slow happens beforehand, in
+They are split because of time. Solving the PFSS model, tracing 1 450 field
+lines and blending about 40 images takes a minute or two, while a VR headset
+needs a new frame every 14 ms. So everything slow happens beforehand in
 Python, where the scientific libraries are (sunpy, astropy, sunkit-magex), and
-the result is written to disk. Godot only loads ready-made arrays and draws
-them. The only physics Godot does itself is tracing a single field line where
-you point, using a coarse copy of the field (section 4.5).
-
-The viewer can start the pipeline itself (*Get new data*): it runs Python as a
-child process and watches its progress (section 5.4).
+Godot only loads the finished arrays and draws them. The one bit of physics
+Godot does itself is tracing a single field line where you point (section
+4.5). The viewer can also start the pipeline itself (*Get new data*, section
+5.4).
 
 ### Map of the files
 
@@ -60,6 +53,8 @@ python/
   validate_snapshot.py     checks a built snapshot (field lines vs B grid, images vs magnetogram)
   compare_holefill.py      evaluates hole filling by hiding real data and filling it
   export_colormaps.py      writes the colour tables used by the viewer (assets/colormaps)
+  make_sky_texture.py      turns NASA's star map into assets/sky/starmap_8k.jpg
+  make_star_catalog.py     turns the HYG star catalogue into assets/sky/stars.npy
   sunpipe/                 the pipeline itself, one module per job:
     config.py                every tunable number, in one place
     fetch.py                 downloads (GONG, HMI, AIA, full-resolution AIA) with cache and retries
@@ -75,73 +70,68 @@ python/
 
 scenes/main.tscn           the one scene: Main, WorldEnvironment, SunSystem, SnapshotLibrary, PipelineRunner, Floor
 scripts/
-  main.gd                  SunViewerApp: owns everything, time, playback, command-line options
+  main.gd                  SunViewerApp: owns everything, time, playback, sky, command-line options
   data/                    reading snapshots: npy.gd, snapshot.gd, snapshot_library.gd, pipeline_runner.gd
   physics/                 field_line_set.gd (the Python lines), field_grid.gd (interactive tracer)
   render/                  sun_system.gd (the Sun and everything attached), ribbon_mesh.gd,
-                           field_line_mesh.gd, current_sheet_mesh.gd, regions.gd,
-                           picture_settings.gd, colormap.gd, ephemeris.gd (planets, the
-                           Sun's rotation), celestial.gd (planets, orbits, sky names)
+                           field_line_mesh.gd, current_sheet_mesh.gd, plasma_flow.gd, regions.gd,
+                           picture_settings.gd, colormap.gd, ephemeris.gd (planets, the Sun's
+                           rotation), celestial.gd (planets, orbits, sky names), star_field.gd,
+                           sun_sound.gd
   rigs/                    desktop_rig.gd (mouse + 2-D panel), xr_rig.gd (VR controllers + panel on a quad)
   ui/                      control_panel.gd, library_section.gd, ui_kit.gd, layer_info.gd, world_panel.gd
 shaders/                   one shader per visible layer, plus noise.gdshaderinc (shared noise)
 tests/                     headless Godot checks
-data/snapshots/            snapshots shipped with the project (Sept 2017)
+data/snapshots/            snapshots shipped with the project (3-10 Sept 2017)
 ```
 
 ---
 
 ## 2. The data contract: what a snapshot is
 
-A **snapshot** is one moment in time, stored as a folder named after it
-(`20170906T0000` = 6 Sept 2017, 00:00 UT). Python writes it, Godot reads it,
-and nothing else connects the two halves. That is what makes either half
-replaceable.
+A snapshot is one moment, stored as a folder named after it (`20170906T0000`
+is 6 Sept 2017, 00:00 UT). Python writes it, Godot reads it, and nothing else
+connects the two halves, which is what makes either half replaceable. A
+standard snapshot is about 47 MB.
 
 | File | Shape, type | Content |
 |---|---|---|
 | `manifest.json` | text | time, observer position, build mode, data sources, display ranges, what each file is |
-| `euv_171.npy`, `euv_193.npy`, `euv_304.npy` | (1024, 2048) float16 | brightness, DN/s, the whole sphere |
-| `euv_*_age.npy` | same | how many days lie between each pixel's image and the snapshot time |
+| `euv_171.npy`, `euv_193.npy`, `euv_304.npy` | (1024, 2048) float16 | brightness in DN/s, the whole sphere |
+| `euv_*_age.npy` | same | days between each pixel's image and the snapshot time |
 | `euv_*_synthetic.npy` | same | 1 where the pixel was filled in (no telescope saw it) |
-| `br_surface.npy` | (360, 720) | radial magnetic field at the surface, gauss |
-| `br_source.npy` | (180, 360) | radial field on the source surface (r = 2.5), gauss |
-| `open_field.npy` | (180, 360) | +1 / −1 where field lines leave to space (outward / inward), 0 closed |
+| `br_surface.npy` | (360, 720) float16 | radial magnetic field at the surface, gauss |
+| `br_source.npy` | (180, 360) float16 | radial field on the source surface (r = 2.5), gauss |
+| `open_field.npy` | (180, 360) float16 | +1 / −1 where field lines leave into space (outward / inward), 0 where closed |
 | `lines_points.npy`, `lines_offsets.npy`, `lines_bmag.npy`, `lines_polarity.npy`, `lines_seed_kind.npy` | flat arrays | all field lines, see below |
-| `bgrid.npy` | (31, 91, 180, 3) float16 | coarse copy of the 3-D field B, for tracing in Godot |
+| `bgrid.npy` | (31, 91, 180, 3) float32 | coarse copy of the 3-D field B, for tracing in Godot |
 
-Two conventions make every file mean the same thing everywhere:
+All positions are in Carrington coordinates, which rotate with the Sun
+(longitude 0 is a fixed meridian on the Sun, z is the rotation axis, lengths
+are in solar radii R☉), so a feature keeps its coordinates while the Sun
+turns. Only one place in the viewer turns this frame to face Earth (section
+4.3). Every map is a plate carrée grid: row 0 is the north pole, column 0 is
+longitude 0, and values are in physical units with NaN where there is no data.
+Colours are only applied in the shader, so Science can show exact colour
+tables and Explore its own palette from the same data.
 
-- **Frame: Carrington.** All positions use the Carrington coordinate system,
-  which rotates with the Sun (longitude 0 is a fixed meridian on the Sun, the
-  z axis is the rotation axis, lengths in solar radii R☉). A feature on the
-  Sun keeps its Carrington coordinates while the Sun rotates. Only one place in
-  the viewer turns the Carrington frame so that the side facing Earth on that
-  date faces Earth (section 4.3).
-- **Textures: plate carrée.** Every map is a longitude × latitude grid: row 0
-  is the north pole, column 0 starts at longitude 0, longitude increases with
-  the column. Values are physical units (DN/s, gauss), NaN where there is no
-  data. The colours are applied only in the shader, so Science style can show
-  exact colour tables and Explore can choose its own palette from the same
-  data.
+The 1 450 field lines have different lengths, so they're stored as one long
+list of points plus an index: line *l* is `points[offsets[l] : offsets[l+1]]`
+(the usual "CSR" layout for ragged data). Each point has |B|, and each line
+its polarity (closed, or open outward or inward) and the seeding strategy that
+made it.
 
-**Field lines in flat arrays.** 1 450 lines of different lengths are stored as
-one long list of points plus an index: line *l* is
-`points[offsets[l] : offsets[l+1]]`. Per point there is |B|, per line its
-polarity (closed, or open outward / inward) and which seeding strategy made it.
-This is the standard way to store ragged data compactly ("CSR" layout).
-
-**Why `.npy`?** It is NumPy's own format: a short text header (type and shape)
-followed by the raw bytes. Godot reads it with ~100 lines of code
+`.npy` is NumPy's own format: a short text header with type and shape,
+followed by the raw bytes. Godot reads it with about 100 lines of code
 (`scripts/data/npy.gd`), and the same files open in Python with `np.load`, so
-everything the viewer shows can be checked in a notebook.
+anything the viewer shows can be checked in a notebook.
 
 ---
 
 ## 3. The pipeline (Python)
 
-`python/build_snapshot.py → build_one(t)` runs these steps in order. The
-progress bar in the viewer follows the same order.
+`python/build_snapshot.py → build_one(t)` runs these steps, and the viewer's
+progress bar follows the same order:
 
 ```
  time t
@@ -161,83 +151,68 @@ progress bar in the viewer follows the same order.
 
 ### 3.1 `build_snapshot.py`: the conductor
 
-Parses the command line (`--time`, or `--start --count --step-hours` for a
-series; `--quick` = data saver, `--hires` = extra sharp), sets up the
-configuration, and calls `build_one` for every time. Things worth knowing:
-
-- **`--skip-existing`** skips snapshots that already exist with the same
-  resolution and `PIPELINE_REVISION`. The revision number in `config.py` goes
-  up whenever the pipeline's output changes, so old snapshots get rebuilt.
-- **One failure doesn't stop a series**: each time is wrapped in try/except,
-  reported as `@@ERROR`, and the next one is built.
-- **Output for Godot** goes only to stdout, as UTF-8 (Windows would otherwise
-  use its own code page and garble "°" and "Å").
-- The **build mode** (data saver / standard / extra sharp) is written into the
-  manifest.
+It reads the command line (`--time`, or `--start --count --step-hours` for a
+series; `--quick` for data saver, `--hires` for extra sharp) and calls
+`build_one` for every time. With `--skip-existing`, snapshots that already
+exist with the same resolution and `PIPELINE_REVISION` are skipped; that
+number in `config.py` goes up whenever the output changes, so old snapshots
+get rebuilt. If one date in a series fails, it is reported as `@@ERROR` and
+the rest still get built. Output for Godot goes to stdout as UTF-8 (otherwise
+Windows garbles "°" and "Å"), and the build mode is written into the manifest.
 
 ### 3.2 `fetch.py`: getting data
 
 Every download goes through `_download(url, file)`, which does nothing if the
-file is already in the cache (`python/cache/`), and writes atomically (to
-`.part`, then renames), so an interrupted download never leaves a broken file.
+file is already in `python/cache/`, and writes to a `.part` file that is only
+renamed at the end, so an interrupted download never leaves a broken file.
 
 | Data | Function | Source | Notes |
 |---|---|---|---|
 | magnetogram | `fetch_gong` | NSO GONG, hourly synoptic maps | the normal source |
-| magnetogram (fallback) | `fetch_hmi_synoptic` | JSOC, SDO/HMI, one map per Carrington rotation | used when GONG is unreachable; a rotation map, so up to ~2 weeks old on the near side |
+| magnetogram (fallback) | `fetch_hmi_synoptic` | JSOC, SDO/HMI, one map per Carrington rotation | when GONG is unreachable; up to ~2 weeks old on the near side |
 | AIA images | `fetch_aia` | JSOC, "synoptic" 1024² images every 2 minutes | walks outward from *t* until it finds a good image |
-| full-resolution AIA | `fetch_aia_full` | VSO (sunpy Fido) | extra sharp only; the server needs ~100 s to prepare each file |
-| Solar Orbiter EUI | `solo.fetch_eui` | ESA archive (sunpy-soar) | only from March 2025, only for the pole AIA cannot see; remembers dates without data; `--no-solo` turns it off |
+| full-resolution AIA | `fetch_aia_full` | VSO (sunpy Fido) | extra sharp only; the server needs ~100 s per file |
+| Solar Orbiter EUI | `solo.fetch_eui` | ESA archive (sunpy-soar) | from March 2025, only for the pole AIA can't see; `--no-solo` turns it off |
 | STEREO-A EUVI | `stereo.fetch_euvi` | STEREO Science Center | off by default |
 
-**Robustness, because data servers fail.** `_get` retries 3 times with pauses.
-A server that still doesn't answer is written to `cache/down_hosts.json` and
-skipped for an hour, also by later builds, so the next download switches to the
-alternative at once instead of waiting for timeouts again. `fido_fetch` gives
-sunpy downloads a 10-minute read timeout (the slow full-resolution exports) and
+Data servers do fail, so `_get` tries every request three times. A server
+that still doesn't answer is written to `cache/down_hosts.json` and skipped
+for an hour, also by later builds, so the next download goes straight to the
+alternative. `fido_fetch` gives sunpy downloads a 10-minute read timeout and
 retries failed files once.
 
 ### 3.3 `magnetogram.py`: the lower boundary
 
-A **synoptic magnetogram** is a map of the radial magnetic field Br over the
-whole Sun, assembled from many days of observations (the Sun rotates every 27
-days, so each longitude is seen face-on once per rotation). It is the bottom
-boundary condition of the PFSS model. `load_synoptic_map` does three things:
-
-1. averages large maps (HMI: 3600 × 1440) down to 360 × 180, the grid the
-   PFSS solver runs on (its cost grows quickly with size),
-2. **rolls** the map so its left edge is at Carrington longitude 0: the solver
-   measures longitude from the map's edge, so after the roll its longitude *is*
-   Carrington longitude, and no offset has to be carried around,
-3. replaces missing values by 0 (the solver needs a value everywhere).
-
-The map is in **CEA** projection (rows equally spaced in sin(latitude), so
-every pixel covers the same area), which is what the solver expects.
-`grids.py` converts between CEA and the plate carrée textures.
+A synoptic magnetogram maps the radial field Br over the whole Sun, put
+together from a full rotation of observations. It is the bottom boundary of
+the PFSS model. `load_synoptic_map` averages large maps (HMI's are 3600 ×
+1440) down to the solver's 360 × 180, rolls the map so its left edge is at
+Carrington longitude 0 (then the solver's longitude simply *is* Carrington
+longitude), and replaces missing values with 0. The map stays in the CEA
+projection (rows equally spaced in sin(latitude), so every pixel covers the
+same area), which the solver expects; `grids.py` converts between CEA and the
+plate carrée textures.
 
 ### 3.4 `pfss_model.py`: the magnetic field everywhere
 
-**PFSS** (potential field source surface) is the simplest global model of the
-corona's magnetic field. It assumes there are **no electric currents** between
-the surface and a sphere at r = 2.5 R☉ (the "source surface"). Without
-currents, B = −∇Ψ for a potential Ψ, and Ψ satisfies Laplace's equation, which
-is fast to solve. Two boundary conditions: Br at r = 1 comes from the
-magnetogram; at r = 2.5 the field is forced to be purely radial (beyond that,
-the solar wind drags it outward). sunkit-magex solves it with finite
-differences on a grid in (ln r, sin latitude, longitude).
+PFSS (potential field source surface) is the simplest global model of the
+corona's magnetic field. It assumes no electric currents flow between the
+surface and the source surface at r = 2.5 R☉, so B = −∇Ψ for a potential Ψ
+that satisfies Laplace's equation. Br at r = 1 comes from the magnetogram, and
+at r = 2.5 the field is forced to be radial, because beyond that the solar
+wind drags it outward. sunkit-magex solves it with finite differences on a
+grid in (ln r, sin latitude, longitude).
 
-- `solve(br_map, rss, n_radial)`: the solution object.
-- `sample_b(points)`: B at any points (used by the validator).
-- `export_grid(...)`: B resampled onto a small regular grid
-  (180 × 91 × 31, in longitude × sin latitude × ln r) for interactive tracing
-  in Godot. Coarse on purpose: 3 MB as float16.
-- `source_surface_br(...)`: Br at r = 2.5. Where it changes sign is the
-  heliospheric current sheet.
+`solve(br_map, rss, n_radial)` returns the solution, and `sample_b(points)`
+gives B at any points (the validator uses it). `export_grid(...)` resamples B
+onto a coarse 180 × 91 × 31 grid (longitude × sin latitude × ln r, about 6 MB)
+for interactive tracing in Godot. `source_surface_br(...)` gives Br at r =
+2.5; where it changes sign is the heliospheric current sheet.
 
 ### 3.5 `fieldlines.py`: which lines to draw
 
-A field line is a curve that follows B. Which lines you draw decides what the
-picture "says", so three seeding strategies are combined (`make_seeds`):
+Which lines you draw decides what the picture "says", so `make_seeds`
+combines three seeding strategies:
 
 | Kind | Count | Where | Shows |
 |---|---|---|---|
@@ -245,95 +220,81 @@ picture "says", so three seeding strategies are combined (`make_seeds`):
 | flux-weighted | 700 | more where \|Br\| is strong | the dense loops of active regions |
 | source surface | 250 | just below r = 2.5 | the open field that feeds the solar wind |
 
-`trace` follows B from every seed in both directions (sunkit-magex's tracer)
-and stores the result in the flat arrays of section 2. Every line goes through
-`clean_line` first: near the surface the tracer can "crawl" (hundreds of tiny
-steps, small jumps, sometimes a step back), which looked like kinks once the
-lines were drawn as glowing ribbons. It keeps a point only every 0.004 R☉ of arc
-length, trims the crawling ends, removes spikes, smooths lightly and
-resamples evenly.
+`trace` follows B from every seed in both directions and stores the result in
+the flat arrays. Near the surface the tracer can "crawl" (hundreds of tiny
+steps, small jumps), which showed up as kinks in the glowing ribbons, so
+`clean_line` keeps a point only every 0.004 R☉, trims the crawling ends,
+removes spikes, smooths a little and resamples evenly.
 
 `open_field_map` traces one line from the centre of every 1° pixel (64 800
-lines, ~5 s) and records
-whether it reaches the source surface (open: +1 or −1 by its polarity) or
-returns to the surface (closed: 0). Open regions are **coronal holes**: dark in
-EUV, the source of the fast solar wind. The map is used three times: by the
-hole filling (dark texture belongs in open regions), by the corona shader
-(dark above open field), and by the region labels in the viewer.
+lines, about 5 s) and records whether it reaches the source surface (open,
++1 or −1 by polarity) or comes back down (closed, 0). Open regions are coronal
+holes: dark in EUV, and the source of the fast solar wind. The map is used by
+the hole filling, the corona shader and the region labels.
 
 ### 3.6 `euv.py`: wrapping images around the sphere
 
-One AIA image shows only the Earth-facing half of the Sun, and its edges are
-seen at grazing angles. To cover the whole sphere, `build_composite` blends
-about 15 dates per wavelength: the snapshot itself plus images every 2 days up
-to ±15 days around it (the far side was facing Earth about two weeks earlier
-or later). For every image:
+One AIA image only shows the Earth-facing half of the Sun, with its edges at
+grazing angles. To cover the whole sphere, `build_composite` blends about 15
+dates per wavelength: the snapshot plus images every 2 days up to ±15 days
+around it, since the far side faced Earth about two weeks earlier or later.
 
-1. **Where does each texture pixel appear in this image?** (`_Sampler`) For
-   every pixel of the 2048 × 1024 map: its point on the Sun, rotated to the
-   image's time with **differential rotation** (the equator turns faster than
-   the poles), projected into the image (astropy coordinate transforms). This
-   is the slowest part, so it is computed on every 4th row and column and
-   interpolated: positions vary smoothly, and the error (~0.02″) is far below
-   a pixel (2.4″). The same pass gives **μ**, the cosine of the viewing angle
-   (1 = face-on, 0 = at the limb).
-2. **Sample** the image there (bilinear), and drop pixels with μ < 0.1.
-3. **Centre-to-limb correction**: EUV gets brighter towards the limb (you look
-   through more corona). Each instrument's profile I(μ)/I(1) is measured from
-   its first image (median brightness per μ bin) and divided out, so values
-   mean "as seen face-on".
-4. **Gain matching**: each image is scaled to agree with its neighbour in time
-   where both see the surface well (median ratio, robust against changes).
-   This chains the brightness scale outward from the snapshot image.
-5. **Blend**, in log brightness, with weights μ³ × e^(−age/5 days): face-on and
-   recent views dominate; grazing views only count where nothing better
-   exists. **Two bands** (`_add_image`): the smooth part (Gaussian blur, σ ≈ 2°)
-   is averaged with these weights, so there are no seams; the fine detail is
-   averaged with weights to the power 30, so it comes almost entirely from the
-   single best view. Averaging fine detail from days apart would blur it,
-   because small structures change within hours.
-6. The snapshot image itself is laid on top wherever it sees the surface
-   well (μ ≥ 0.5): the Earth-facing side is exactly what was observed that day.
+1. `_Sampler` works out where each pixel of the 2048 × 1024 map appears in an
+   image: the point on the Sun is rotated to the image's time with
+   differential rotation (the equator turns faster than the poles) and
+   projected into the image with astropy. This is the slowest part, so it is
+   computed on every 4th row and column and interpolated (the error, about
+   0.02″, is far below a pixel). It also gives μ, the cosine of the viewing
+   angle: 1 face-on, 0 at the limb.
+2. The image is sampled there, and pixels with μ < 0.1 are dropped.
+3. EUV brightens towards the limb, so each instrument's centre-to-limb
+   profile I(μ)/I(1) is measured from its first image and divided out.
+4. Each image is scaled to match its neighbour in time where both see the
+   surface well (median ratio), which chains the brightness scale outward
+   from the snapshot image.
+5. Everything is blended in log brightness with weights μ³ × e^(−age/5 days),
+   in two bands (`_add_image`). The smooth part (Gaussian blur, σ ≈ 2°) is
+   averaged with these weights, which leaves no seams; the fine detail uses
+   the weights to the power 30, so it comes almost entirely from the single
+   best view, because small structures change within hours and averaging them
+   across days would blur them.
+6. Finally, the snapshot image is laid on top wherever it sees the surface
+   well (μ ≥ 0.5), so the Earth-facing side is exactly what was observed that
+   day.
 
-Downloads run in 8 threads, image preparation in 4 threads, but blending
-happens strictly in time order (the gains chain from image to image). The
-coordinate transforms are done one thread at a time (`_TRANSFORM_LOCK`):
-sunpy switches differential rotation on through a global flag, and with
-several threads one of them switched it off while another was still
-transforming, so random images were mapped without it and two builds of the
-same date differed. With the lock, builds are reproducible.
-STEREO-A (with `--stereo`, off by default) can be added as an extra observer at
-the snapshot time, gain-matched to the AIA snapshot image.
+Downloads run in 8 threads and image preparation in 4, but blending happens
+strictly in time order, since the gains chain from image to image. The
+coordinate transforms run one thread at a time (`_TRANSFORM_LOCK`): sunpy
+switches differential rotation on through a global flag, and with several
+threads one could switch it off while another was still transforming, so
+random images were mapped without it and two builds of the same date
+differed.
 
-Solar Orbiter EUI is used differently: not blended in (its views, mostly coarser
-than AIA's, made the maps visibly blurrier), but only to cover what the blend
-leaves empty, the pole tilted away from Earth (`_fill_from_pole_view`). Only from
-March 2025 (`solo_from` in `config.py`): the Venus flyby of 18 February 2025
-tilted its orbit to about 17°, so it sees that pole; before, it saw the poles no
-better than Earth. Its brightness is matched to the finished blend in a 5° ring
-around the hole and faded in over the inner 3°, so no seam shows. These texels
-are real observations, so they are not flagged as filled-in.
+STEREO-A can be added at the snapshot time with `--stereo` (off by default).
+Solar Orbiter EUI is treated differently: blended in, its mostly coarser views
+made the maps blurrier, so it only fills what the blend leaves empty, the pole
+tilted away from Earth (`_fill_from_pole_view`), and only from March 2025
+(`solo_from`), when a Venus flyby had tilted its orbit to about 17°. Its
+brightness is matched to the blend in a 5° ring around the hole and faded in
+over the inner 3°, so no seam shows. These are real observations, so they
+aren't flagged as filled-in.
 
 ### 3.7 `holefill.py`: what no telescope saw
 
 From Earth's orbit, one polar cap (about 1 % of the sphere) is never seen,
-because Earth stays within 7.25° of the solar equator. Instead of leaving a
-grey hole, it is filled with plausible texture, and every filled pixel is
-recorded in the `_synthetic` mask, which the viewer can show
-(*Show filled-in areas*). From March 2025, Solar Orbiter covers part or all of
-that cap with real data first (section 3.6); only what is still empty is
-synthesised. Per hole (`fill_hole`):
+because Earth stays within 7.25° of the solar equator. We fill it with
+plausible texture and flag every filled pixel in the `_synthetic` mask, which
+the viewer can show (*Show filled-in areas*). `fill_hole` does this per hole:
 
-1. **Flatten**: resample the cap into a local equal-area map centred on the
-   hole (a plate carrée map is badly stretched near the poles).
-2. **Large scale from physics**: in a ring around the hole, fit brightness
-   against the open/closed map and |Br|; predict inside; continue the fit's
-   error into the hole smoothly (Laplace's equation).
-3. **Small scale from real texture** (image quilting): copy patches of
-   observed texture from the ring, preferring patches from the same field type
-   (coronal-hole texture into coronal holes).
-4. **Hide the seams** (Poisson blending): keep the synthesised gradients, but
-   make the values match the observation at the edge.
+1. Resample the cap into a local equal-area map centred on the hole (plate
+   carrée is badly stretched near the poles).
+2. Predict the large-scale brightness from the physics: fit brightness against
+   the open/closed map and |Br| in a ring around the hole, and continue the
+   fit's error smoothly into the hole with Laplace's equation.
+3. Add small-scale texture by copying patches from the ring (image quilting),
+   preferring the same field type, so coronal holes get coronal-hole texture.
+4. Hide the seams with Poisson blending: keep the synthesised gradients, but
+   match the observed values at the edge.
 5. Map the result back onto the texture.
 
 `compare_holefill.py` measures how well this works by hiding real data and
@@ -341,17 +302,14 @@ filling it.
 
 ### 3.8 `export.py`, `config.py`, `progress.py`
 
-`export.write_snapshot` writes all arrays as float16 (half the size; enough
-precision for display) into a temporary folder and renames it at the end, so
-the viewer never sees a half-written snapshot. It also computes display ranges
-(robust percentiles) and the filled fraction for the manifest.
-
-`config.py` holds every number that matters (wavelengths, texture size, μ
-limit, blending cadence, seed counts, source-surface radius, grid sizes),
-with a comment saying why. If you want to cite a parameter, it is there.
-
-`progress.py` prints the lines the viewer reads: `@@PROGRESS 0.45 message`,
-`@@DONE folder`, `@@ERROR message`; everything else is shown as a log line.
+`export.write_snapshot` writes the maps as float16 (half the size, precise
+enough for display) and the field lines and B grid as float32. It writes into
+a temporary folder that is renamed at the end, so the viewer never sees a
+half-written snapshot, and it adds display ranges and the filled fraction to
+the manifest. `config.py` holds every number that matters, each with a comment
+explaining its value. `progress.py` prints the lines the viewer reads
+(`@@PROGRESS 0.45 message`, `@@DONE folder`, `@@ERROR message`); anything else
+is shown as a log line.
 
 ---
 
@@ -359,252 +317,207 @@ with a comment saying why. If you want to cite a parameter, it is there.
 
 ### 4.1 The scene and the app
 
-`scenes/main.tscn` contains only a few nodes; everything else is built in
-code, so it is readable in one place:
+`scenes/main.tscn` has only a few nodes; everything else is built in code, so
+it can all be read in one place:
 
 ```
 Main (scripts/main.gd: SunViewerApp)
-├── WorldEnvironment      the night sky (sky.gdshader), tone mapping, glow
+├── WorldEnvironment      tone mapping and glow (the background itself is black)
 ├── Floor                 a grid on the floor in VR (comfort), hidden on the desktop
 ├── SunSystem             the Sun and everything attached to it (sun_system.gd)
 ├── SnapshotLibrary       finds and loads snapshots (snapshot_library.gd)
 ├── PipelineRunner        runs Python for new data (pipeline_runner.gd)
-└── (added at start)      DesktopRig or XRRig, which also creates the control panel
+└── (added at start)      the sky dome (sky.gdshader), the star field (star_field.gd),
+                          and DesktopRig or XRRig, which also creates the control panel
 ```
 
-**`SunViewerApp` (main.gd)** is the conductor of the viewer. It:
-
-- reads the command-line options (all listed at the top of the file:
-  `--snapshot`, `--style`, `--screenshot`, `--picture`, …),
-- chooses the **rig**: VR if an OpenXR headset is running, otherwise desktop,
-- knows the **current snapshot** (`select_snapshot`, `step`) and asks the
-  library to load it,
-- runs **playback** (section 5.3),
-- applies the post-processing per style (`_apply_environment`: glow, tone
-  mapping, exposure, saturation),
-- offers small services to the UI: `turn_sun_to` (turn the Sun so a point
-  faces you), `update_hover` (what is under the pointer), `reset_sun`.
-
-The rest of the program talks to it through **signals**
-(`current_changed`, `playing_changed`, `hover_changed`, `view_changed`, …): the
-panel listens and updates itself; nothing reaches into the panel from outside.
+`SunViewerApp` (main.gd) runs the viewer. It reads the command-line options
+(listed at the top of the file), picks the VR or desktop rig, knows the
+current snapshot (`select_snapshot`, `step`), runs playback (section 5.3),
+turns the sky with the Sun every frame, and applies the post-processing for
+each style (`_apply_environment`). It also offers small services to the UI:
+`turn_sun_to` (turn the Sun so a point faces you), `update_hover` (what is
+under the pointer) and `reset_sun`. The rest of the program talks to it
+through signals (`current_changed`, `playing_changed`, `hover_changed`, …),
+and the panel listens to those and updates itself.
 
 ### 4.2 Loading data: `scripts/data/`
 
-- **`npy.gd`** reads `.npy` files (header + raw bytes) and turns 2-D arrays
-  into `Image`s without copying pixel by pixel.
-- **`snapshot.gd` (`Snapshot`)** is one snapshot. `from_dir` reads only the
-  manifest (fast, for the list of dates). `load_data` reads the arrays (slow,
-  so it runs on a worker thread). Textures are uploaded to the GPU only when a
-  layer is first shown (`texture()`), and the age and filled-in masks only
-  when switched on, so a long playback range fits in memory. It also knows
-  its build mode (`mode()`) and whether it was downloaded.
-- **`snapshot_library.gd` (`SnapshotLibrary`)** finds all snapshots (shipped
-  in `res://data/snapshots`, downloaded in `user://snapshots`), sorts them by
-  time, loads them in the background, and keeps a few in memory
-  (least recently used ones are unloaded). Playback **pins** its whole range so
-  nothing in it is unloaded.
-- **`pipeline_runner.gd` (`PipelineRunner`)** starts `build_snapshot.py` as a
-  child process, reads its output line by line on a thread, and turns the
-  `@@` lines into signals (`progress`, `log_line`, `finished`).
+`npy.gd` reads `.npy` files and turns 2-D arrays into `Image`s without copying
+them pixel by pixel. `snapshot.gd` (`Snapshot`) is one snapshot: `from_dir`
+reads only the manifest (fast, for the list of dates), and `load_data` reads
+the arrays on a worker thread. Textures go to the GPU only when a layer is
+first shown, and the age and filled-in masks only when switched on, so long
+playback ranges still fit in memory.
+
+`snapshot_library.gd` (`SnapshotLibrary`) finds all snapshots (shipped ones in
+`res://data/snapshots`, downloaded ones in `user://snapshots`), sorts them,
+loads them in the background and unloads the least recently used ones;
+playback pins its whole range. `pipeline_runner.gd` (`PipelineRunner`) starts
+`build_snapshot.py` as a child process, reads its output on a thread, and
+turns the `@@` lines into signals (`progress`, `log_line`, `finished`). If it
+can't find Python, it says so in the panel's log.
 
 ### 4.3 The Sun: `scripts/render/sun_system.gd`
 
-`SunSystem` is the largest script because the Sun has many layers. Its node
-tree, built in `_ready`:
+`SunSystem` is the largest script, because the Sun has many layers. It builds
+this node tree in `_ready`:
 
 ```
-SunSystem              scale: metres per solar radius (0.3 m desktop, 0.5 m VR); the rigs move/turn this node
-└── Orientation        turns the Sun so the side facing Earth on that date faces +Z
-    └── Carrington     swaps axes: Carrington z (solar north) becomes Godot's "up"
-        ├── Surface          unit sphere, sun_surface.gdshader
-        ├── Atmosphere       sphere r = 1.3, sun_atmosphere.gdshader (ray-marched glow)
-        ├── Chromosphere     sphere r = 1.025, chromosphere.gdshader (when there is no atmosphere)
-        ├── Corona           sphere r = 4.6 seen from inside, corona.gdshader
-        ├── SourceSurface    sphere r = 2.5, source_surface.gdshader (off by default)
-        ├── CurrentSheet(+Prev)   current_sheet.gdshader
-        ├── FieldLines(+Prev)     ribbons, field_ribbon.gdshader
-        ├── SeedLines        lines traced where the user clicked
-        ├── PlasmaFlow       solar wind and coronal rain, GPU particles along the lines (plasma_flow.gd)
-        ├── Regions          region labels (regions.gd)
-        └── RotationAxis     shown with the grid
+SunSystem              scale: metres per solar radius (0.3 m on the desktop, 1.8 m in VR); the rigs move/turn this node
+├── Orientation        turns the Sun so the side facing Earth on that date faces +Z
+│   └── Carrington     swaps axes: Carrington z (solar north) becomes Godot's "up"
+│       ├── Surface          unit sphere, sun_surface.gdshader
+│       ├── Atmosphere       sphere r = 1.3, sun_atmosphere.gdshader (ray-marched glow)
+│       ├── Chromosphere     sphere r = 1.025, chromosphere.gdshader (when the atmosphere is off)
+│       ├── Corona           sphere r = 4.6 seen from inside, corona.gdshader
+│       ├── SourceSurface    sphere r = 2.5, source_surface.gdshader (off by default)
+│       ├── CurrentSheet(+Prev)   current_sheet.gdshader
+│       ├── FieldLines(+Prev)     ribbons, field_ribbon.gdshader
+│       ├── SeedLines        lines traced where the user clicked
+│       ├── PlasmaFlow       solar wind and coronal rain, GPU particles along the lines (plasma_flow.gd)
+│       ├── Regions          region labels (regions.gd)
+│       └── RotationAxis     shown with the grid
 ├── EarthMarker        the arrow towards Earth
 └── Celestial          ICRS axes: planets, orbits, names in the sky (celestial.gd)
 ```
 
-**The key idea: only two nodes know how the Sun sits in the room.**
-`Orientation` turns the Sun for the date (Earth's view: L0, B0 from the
-manifest); `Carrington` swaps axes. Everything below is in Carrington
-coordinates, exactly as stored in the snapshot files, so no data is ever
-converted. To show another date, only `Orientation` changes.
+The key idea is that only two nodes know how the Sun sits in the room:
+`Orientation` turns it for the date (L0 and B0 from the manifest) and
+`Carrington` swaps the axes. Everything below is in Carrington coordinates,
+exactly as stored in the files, so no data is ever converted, and showing
+another date only changes `Orientation`.
 
-`Celestial` is the same idea for the sky: its axes are the celestial ones
-(ICRS: x towards right ascension 0h, z towards the celestial north pole). Its
-rotation is `Orientation × Carrington × (ICRS → Carrington at that time)`, the
-last part from the IAU definition of the Sun's rotation
-(`Ephemeris.icrs_to_carrington`). Planets sit inside it at their ICRS
-positions, and `main.gd` hands the same rotation to the sky shader every
-frame (`sky_basis()`), so stars, planets and Sun stay consistent, also when
-you grab and turn the Sun. `tests/test_celestial.gd` checks the chain: Earth
-from the ephemeris must lie along the Earth arrow (it does, within 0.02°).
+`Celestial` does the same for the sky. Its axes are the celestial ones (ICRS),
+and its rotation is `Orientation × Carrington × (ICRS → Carrington at that
+time)`, the last part from the IAU definition of the Sun's rotation
+(`Ephemeris.icrs_to_carrington`). The planets sit inside it, and `main.gd`
+gives the same rotation to the sky shader every frame (`sky_basis()`), so
+stars, planets and Sun stay consistent even when you grab and turn the Sun.
+`tests/test_celestial.gd` checks the chain: Earth from the ephemeris must lie
+along the Earth arrow, and it does, to within 0.02°.
 
-What `SunSystem` does, grouped:
+`show_snapshot(s)` sets all textures and meshes and starts a smooth
+transition: the surface cross-fades two textures, the field lines fade and the
+orientation turns. `show_blend(a, b, f)` shows an in-between state for
+playback. Both feed the chosen layer to the surface shader
+(`_apply_surface_layer`) and also turn `Celestial` and move the planets in
+time. Style, quality and the Picture sliders end up in `_apply_style` and
+`_apply_depth`, which set shader parameters; the quality is remembered in
+`user://settings.cfg`, and the first run on integrated graphics starts on
+Performance.
 
-- **Showing a snapshot.** `show_snapshot(s)` sets all textures and meshes and
-  starts a smooth transition from the previous snapshot (the surface shader
-  cross-fades two textures, the field-line meshes fade, the orientation turns).
-  `show_blend(a, b, f)` shows an in-between state for playback. Both call
-  `_apply_surface_layer`, which feeds the chosen layer's texture and colour
-  scale to the surface shader.
-- **Style, quality, picture.** `set_style` (Explore / Science), `set_quality`
-  (Powerful / Performance; remembered in `user://settings.cfg`, and on the
-  first run Performance on integrated graphics) and the user's Picture sliders (`picture`,
-  `PictureSettings`) end in `_apply_style` and `_apply_depth`, which set shader
-  parameters. Many small `set_…` functions switch single layers on and off.
-- **Field-line meshes.** Building ribbons for 1 450 lines takes ~150 ms, too
-  long for a frame. `rebuild_field_lines` and `prebuild` build them on a worker
-  thread (`_build_task`) and cache them per snapshot (`_mesh_cache`), so
-  playback never waits.
-- **Picking.** `pick` intersects the pointer ray with the sphere, `probe`
-  reads the data under that point (for the read-out), `add_seed` traces a new
-  field line from there.
-- **Regions.** `_update_regions` asks `regions.gd` to find and draw the labels.
-- **Sky and planets.** `show_snapshot` / `show_blend` / `_process` also turn
-  `Celestial` (`celestial_orientation_for`) and move the planets in time
-  (`celestial.set_time`), interpolated like the Sun's own rotation.
+Building the ribbons for 1 450 lines takes about 150 ms, too long for a frame,
+so `rebuild_field_lines` and `prebuild` do it on a worker thread and cache the
+result per snapshot (`_mesh_cache`). For interaction, `pick` intersects the
+pointer ray with the sphere, `probe` reads the data under it, and `add_seed`
+traces a new field line from there.
 
 ### 4.4 The shaders: `shaders/`
 
-Each visible layer has one shader. All work in Carrington coordinates (the
-mesh's own coordinates), so a texture lookup is just longitude/latitude of the
-point.
+Each visible layer has its own shader, and they all work in Carrington
+coordinates, so a texture lookup is just the point's longitude and latitude.
 
 | Shader | Draws | Main ideas |
 |---|---|---|
-| `sun_surface` | the Sun's surface | data → colour scale; Explore: three channels (304/171/193 Å) with a colour temperature, a tone curve, multi-scale detail enhancement, bicubic sampling close up, HDR boost of the brightest regions, a soft top of the colour scale so they keep detail, relief from the data's gradient (bump mapping, lit from a fixed direction in the room), animated plasma detail from noise, parallax depth (ray march into a height field, per eye), limb brightening; Science: the data through its colour table, nothing added. Mipmapped textures read with `textureGrad` |
-| `sun_atmosphere` | the hot gas above the surface, prominences | volume ray march through a shell r = 1…1.3: the 171 Å image as optically thin emission, exp(−h/H) with H growing with brightness; prominences as glowing and absorbing sheets on the magnetogram's polarity inversion lines (dark filaments on the disc, red at the limb) |
-| `chromosphere` | a soft glowing edge | only visible at grazing angles, flickering noise; used when the atmosphere is not shown |
-| `corona` | the white-light corona | volume ray march to 4.5 R☉: Baumbach electron density × sunlight, helmet streamers over closed field, stalks along the current sheet, dark coronal holes, radial striations |
-| `plasma_flow`, `plasma_dot` | solar wind, coronal rain | GPU particles that ride the snapshot's field lines (paths in a float texture); soft dots ≥ 1.6 px |
-| `field_ribbon` | field lines | ribbons turned towards the camera in the vertex shader; bright core + soft halo; additive blending; pulses along B |
-| `current_sheet` | the heliospheric current sheet | thin glowing layer, brighter seen edge-on |
+| `sun_surface` | the surface | Explore: three channels (304/171/193 Å) with a colour temperature, a tone curve, multi-scale detail, bicubic sampling close up, soft-clipped highlights, relief from the data's gradient, parallax depth per eye, a slowly boiling surface. Science: the data through its colour table, nothing else |
+| `sun_atmosphere` | hot gas above the surface, prominences | ray march through r = 1…1.3: the 171 Å image as optically thin emission with a height that grows with brightness; prominences that glow and absorb on polarity inversion lines |
+| `chromosphere` | a soft glowing edge | used when the atmosphere is off |
+| `corona` | the white-light corona | ray march out to 4.5 R☉: Baumbach electron density × sunlight, streamers over closed field, stalks along the current sheet, dark coronal holes |
+| `plasma_flow`, `plasma_dot` | solar wind, coronal rain | GPU particles riding the field lines, drawn as soft dots ≥ 1.6 px |
+| `field_ribbon` | field lines | camera-facing ribbons, bright core and halo, additive blending, pulses along B |
+| `current_sheet` | the current sheet | thin glowing layer, brighter edge-on |
 | `source_surface` | the source surface | Br at r = 2.5, red/blue |
-| `sky` | the night sky (on a sphere around the camera, `SkyDome` in main.gd, not an environment sky: that made Godot build unused reflection maps, which failed on some AMD GPUs) | each background pixel's direction turned into right ascension and declination: a real star map (equirectangular texture, its point stars clipped away when the catalogue stars are drawn) or procedural Milky Way and galaxies |
-| `stars` | the ~26 000 brightest stars | one tiny square per star, sized in pixels in the vertex shader: crisp points at any resolution (`star_field.gd`) |
-| `planet`, `planet_ring`, `orbit` | planets, Saturn's rings, orbits | lit from the Sun by hand (Lambert); rings cut out of a square; orbit lines fade near the eyes |
-| `floor_grid` | VR floor | a patch of grid under the user's feet, fading within ~2 m |
-| `noise.gdshaderinc` | shared noise functions | gradient noise used by surface, atmosphere, chromosphere, corona |
+| `sky` | the night sky | on a sphere around the camera (not a Godot environment sky, whose unused reflection maps failed on some AMD GPUs); the star map without its point stars, or a procedural Milky Way and galaxies |
+| `stars` | the ~26 000 brightest stars | one tiny square per star, sized in pixels, so they stay crisp |
+| `planet`, `planet_ring`, `orbit` | planets, Saturn's rings, orbits | lit from the Sun by hand; rings cut out of a square; orbits fade near the eyes |
+| `floor_grid` | the VR floor | a patch of grid under your feet |
+| `noise.gdshaderinc` | shared noise | gradient noise for the surface, atmosphere, chromosphere and corona |
 
-**Stereo (VR).** A headset draws both eyes in one pass (multiview). In
-Godot, `VIEW_MATRIX`, `MODELVIEW_MATRIX` and `CAMERA_POSITION_WORLD` then
-belong to the centre of the head for *both* eyes; only the projection and
-`EYE_OFFSET` differ. Anything computed per pixel from the viewer's position
-(the parallax depth, the atmosphere and corona ray marches, the ribbons'
-orientation) must start from the eye being drawn,
-`(INV_VIEW_MATRIX * vec4(EYE_OFFSET, 1.0)).xyz`, or both eyes get the same
-image and the depth reads as flat paint on a ball. `--stereo` renders both
-eyes side by side through Godot's MobileVR interface (the same multiview
-path) to check this without a headset; `--screenshot` saves left | right.
+In VR both eyes are drawn in one pass, and Godot's view matrices belong to the
+centre of the head, so everything computed from the viewer's position starts
+from the eye being drawn (`EYE_OFFSET`); otherwise the depth disappears.
+`--stereo` renders both eyes side by side to check this without a headset
+(details in GRAPHICS_GUIDE, section E6).
 
-**Drawing order** matters for transparent layers. It is fixed with
-`render_priority`: stars (−2) and corona (−1) first, then the atmosphere (0), chromosphere and source
-surface (1), field lines and label boxes (2), label texts (3, 4). Glow (bloom) and tone
-mapping are set in `main.gd → _apply_environment`: Explore uses ACES tone
-mapping and bloom; Science uses linear tone mapping and no bloom, so colours
-match the colour tables exactly.
+Transparent layers are drawn in a fixed order (`render_priority`): stars (−2),
+corona (−1), atmosphere (0), chromosphere and source surface (1), field lines
+and label boxes (2), label texts (3, 4). `main.gd → _apply_environment` sets
+AgX tone mapping and bloom for Explore, and linear tone mapping without bloom
+for Science, so its colours match the colour tables exactly.
 
 ### 4.5 Field lines in Godot
 
-- **`field_line_set.gd` (`FieldLineSet`)**: the Python lines, as loaded
-  (points, offsets, |B|, polarity, seed kind).
-- **`ribbon_mesh.gd` (`RibbonMesh`)**: turns lines into ribbon meshes. Every
-  line point becomes **two vertices at the same position**; the vertex shader
-  pushes them apart sideways, perpendicular to the line and to the view
-  direction, so the ribbon always faces the camera (in VR: each eye
-  separately). Also per point: arc length along B (for the pulses), strength
-  (width, brightness), a taper at the footpoints (lines grow out of the
-  surface instead of ending in a square cut).
-- **`field_line_mesh.gd` (`FieldLineMesh`)**: which lines to show and in
-  which colours (`Options`), plus plain 1-pixel lines for helpers.
-- **`field_grid.gd` (`FieldGrid`)**: the coarse copy of B and a tracer
-  (fixed-step Runge–Kutta 4) for lines you start by clicking. Interpolates B
-  trilinearly in (longitude, sin latitude, ln r). `tests/test_tracer.gd`
-  checks these lines against the Python ones (median deviation 0.013 R☉).
-- **`current_sheet_mesh.gd`**: finds where Br = 0 on the source-surface map
-  (marching squares) and extrudes that curve outward into a surface.
+`field_line_set.gd` (`FieldLineSet`) holds the Python lines as loaded.
+`ribbon_mesh.gd` (`RibbonMesh`) turns them into ribbons: every point becomes
+two vertices at the same position, which the vertex shader pushes apart so the
+ribbon faces each eye. Each point also carries its arc length along B (for the
+pulses), its strength (width and brightness) and a taper, so lines grow out of
+the surface instead of ending in a square cut. `field_line_mesh.gd`
+(`FieldLineMesh`) decides which lines to show in which colours, and makes
+plain 1-pixel lines for helpers.
+
+`field_grid.gd` (`FieldGrid`) holds the coarse copy of B and traces the lines
+you start by clicking, with fixed-step Runge–Kutta 4 and trilinear
+interpolation. `tests/test_tracer.gd` compares them with the Python lines
+(median deviation 0.013 R☉). `current_sheet_mesh.gd` finds where Br = 0 on the
+source surface (marching squares) and extrudes that curve outward.
 
 ### 4.6 Regions and picture settings
 
-- **`regions.gd`** finds "interesting regions" in a snapshot: active regions
-  (where the surface field, averaged over 5°, is strong), coronal holes (large
-  open-field areas), and the day's event (from `LayerInfo.EVENTS`, at its
-  reported position). It also draws them: a dot, a leader line, a label with a
-  dark box.
-- **`picture_settings.gd`** holds the Picture sliders (brightness, contrast,
-  highlights, glow, …) with their defaults and ranges, and saves them in
-  `user://picture.cfg`.
-- **`colormap.gd`** loads the colour tables exported from matplotlib/sunpy.
+`regions.gd` finds interesting regions in a snapshot (active regions where
+the smoothed surface field is strong, large coronal holes, and the day's event
+from `LayerInfo.EVENTS`) and draws each as a dot, a leader line and a label.
+`picture_settings.gd` holds the Picture sliders with their defaults and ranges
+and saves them in `user://picture.cfg`. `colormap.gd` loads the colour tables.
 
 ### 4.7 Planets and the sky
 
-- **`ephemeris.gd`** computes where the planets are from JPL's approximate
-  Keplerian elements (six numbers per planet and how they change per
-  century; solve Kepler's equation, rotate from the orbit's plane to the
-  ecliptic to the celestial equator). Compared with astropy's full ephemeris
-  it is within a few arcminutes for 2010–2024. It also gives the rotation from
-  celestial to Carrington coordinates for any moment.
-- **`celestial.gd`** places the planets: the direction is real, the distance is
-  squeezed (`room_distance`: each doubling of the true distance adds 2.6 solar
-  radii, so Mercury is at 5 and Neptune at 21.5 instead of 83 and 6 500) and
-  the size exaggerated (`room_radius`). Labels give the true distance in light
-  travel time. It also places the names of a few galaxies far away (600 R☉),
-  so they look fixed on the sky.
-- **The star map** (`assets/sky/starmap_8k.jpg`, 8192 × 4096) comes from NASA
-  SVS's *Deep Star Maps 2020*: `python/make_sky_texture.py` reads the HDR
-  `.exr`, scales it so the brightest stars reach white and saves it as an sRGB
-  JPEG; Godot stores it compressed on the GPU (22 MB with mipmaps). On
-  Performance on a standalone headset the procedural sky is used instead (no
-  texture); on a PC the map stays, as it costs less GPU time per pixel.
-- **The stars** themselves are drawn from a catalogue, not the map: at 23
-  texels per degree the map's stars are blobs a few headset pixels wide that
-  swim as the head moves. `python/make_star_catalog.py` turns the HYG
-  database (CC BY-SA 4.0) into `assets/sky/stars.npy` (position, magnitude,
-  colour from B−V; magnitude ≤ 7.5); `star_field.gd` makes one tiny square
-  per star, which `stars.gdshader` keeps one to two pixels wide. The sky
-  shader then removes the map's own point stars (each pixel clipped to just
-  above a blurred copy) and keeps the Milky Way's unresolved glow. In an
-  export, include `*.npy` in the export filter.
+`ephemeris.gd` computes the planets' positions from JPL's approximate
+Keplerian elements (solving Kepler's equation, then rotating from the orbit's
+plane to the celestial equator); compared with astropy it is within a few
+arcminutes for 2010–2024. It also gives the rotation from celestial to
+Carrington coordinates. `celestial.gd` places the planets: the directions are
+real, but the distances are squeezed (`room_distance`, so Mercury is at 5 R☉
+and Neptune at 21.5 instead of 83 and 6 500) and the sizes exaggerated, with
+labels giving the true distance in light travel time. It also puts the names
+of a few galaxies 600 R☉ away, so they look fixed on the sky.
 
-### 4.7 The interface: `scripts/ui/` and `scripts/rigs/`
+The star map (`assets/sky/starmap_8k.jpg`, 8192 × 4096) is NASA SVS's *Deep
+Star Maps 2020*, converted by `python/make_sky_texture.py`; on the GPU it
+takes 22 MB with mipmaps. A standalone headset would use the procedural sky
+instead, but on a PC the map stays even on Performance, as it is cheaper per
+pixel. The stars themselves come from a catalogue, because at 23 texels per
+degree the map's stars are blobs that swim as your head moves.
+`python/make_star_catalog.py` turns the HYG database (CC BY-SA 4.0) into
+`assets/sky/stars.npy` (all stars down to magnitude 7.5), `star_field.gd`
+makes one tiny square per star, and the sky shader removes the map's own point
+stars so only the Milky Way's glow is left. When exporting the project,
+include `*.npy` in the export filter.
 
-- **`control_panel.gd` (`ControlPanel`)**: the panel: header with Explore /
-  Science, date banner, then folding sections (*What you see*, *Magnetic
-  field*, *Time*, *More tools*, *Settings*, *Picture*, *Get new data*), and at
-  the bottom the colour legend and the pointer read-out. Every section is
-  built by one `_build_…` function; `_sync_view` brings the panel up to date
-  when settings change elsewhere.
-- **`library_section.gd`**: the parts about *which moment you look at*: the
-  event card under the date (click → the Sun turns to the event; download if
-  the library has no snapshot of that hour), the *Snapshots* section (the
-  library grouped into series of consecutive days, with build mode, events,
-  Play) and *Notable events*.
-- **`ui_kit.gd`**: colours, fonts, theme and small widget helpers (label,
-  card, button row, slider, number stepper). Knows nothing about the Sun.
-- **`layer_info.gd` (`LayerInfo`)**: all texts for the public (what each layer
-  and switch shows, legend words) and the list of notable events, in one place
-  so the wording stays consistent.
-- **Rigs.** `desktop_rig.gd`: orbit camera (right-drag, wheel), the panel as a
-  2-D overlay, keyboard shortcuts. `xr_rig.gd`: two VR controllers with laser
-  pointers; grab the Sun to move/turn it, both hands to scale (a short
-  vibration when you grab or trace a line). In VR the Sun starts huge, 3.6 m
-  across with its surface 2.6 m away (`SUN_HOME_XR`): you stand inside its
-  corona, field lines arch over you. The Earth arrow is hidden (you stand
-  where Earth is). `sun_sound.gd` plays an artist's rumble from the Sun's
-  centre in 3-D (generated at startup; space is silent). The panel is
-  the same `ControlPanel`, rendered into a texture on a quad
-  (`world_panel.gd`); the laser pointer is converted into mouse events, so the
-  whole panel works in VR unchanged. This is also why the panel avoids popups
-  and uses big buttons.
+### 4.8 The interface: `scripts/ui/` and `scripts/rigs/`
+
+`control_panel.gd` (`ControlPanel`) is the panel: the Explore / Science
+buttons and the date at the top, the folding sections (*What you see*,
+*Magnetic field*, *Time*, *More tools*, *Settings*, *Picture*, *Get new data*),
+and the colour legend and pointer read-out at the bottom. Each section has its
+own `_build_…` function, and `_sync_view` updates the panel when settings
+change elsewhere. `library_section.gd` covers which moment you're looking at:
+the event card (click it to turn the Sun to the event, or download that hour
+if it's missing), the *Snapshots* section grouped into series, and *Notable
+events*. `ui_kit.gd` has the theme and small widget helpers, and
+`layer_info.gd` (`LayerInfo`) holds every text the public reads plus the list
+of notable events, so the wording stays consistent.
+
+`desktop_rig.gd` has an orbit camera (right-drag, mouse wheel), shows the
+panel as a 2-D overlay and handles keyboard shortcuts. `xr_rig.gd` has two
+controllers with laser pointers: grab the Sun to move and turn it, use both
+hands to scale it. In VR the Sun starts 3.6 m across with its surface 2.6 m
+away (`SUN_HOME_XR`), so you stand inside its corona, and the Earth arrow is
+hidden because you're standing where Earth is. `sun_sound.gd` plays an
+artistic rumble from the Sun's centre. In VR the panel is the same
+`ControlPanel`, rendered onto a quad (`world_panel.gd`), with the laser pointer
+turned into mouse events; that's why it has no popups and uses big buttons.
 
 ---
 
@@ -612,72 +525,55 @@ match the colour tables exactly.
 
 ### 5.1 One pixel on the far side, from telescope to screen
 
-1. Ten days before the snapshot, AIA takes a 171 Å image in which this spot is
-   near disc centre. `fetch.fetch_aia` downloads it (or finds it in the cache).
-2. `euv._Sampler` computes where the spot was in that image (rotating it back
-   ten days with differential rotation) and its μ (≈ 0.9: seen almost
-   face-on).
-3. `_prepare_job` samples the brightness there, divides by the centre-to-limb
-   profile, takes the log, and splits it into a smooth and a fine part.
-4. `_add_image` adds it to the running sums with weight μ³ × e^(−10/5) for the
-   smooth part and that weight to the power 30 for the fine part. Other images
-   that saw the spot add their contributions; the best view wins the fine
-   detail.
-5. `export` writes the result into `euv_171.npy` (float16, DN/s) and the
-   view's age (10 days) into `euv_171_age.npy`.
-6. In Godot, `Snapshot.load_data` reads it into an `Image`;
-   `SunSystem._apply_surface_layer` uploads it as a texture and passes it to
-   `sun_surface.gdshader`.
-7. For every screen pixel of the sphere, the shader finds its longitude and
-   latitude, reads the value, maps it logarithmically into 0…1, looks up the
-   palette, adds relief and glow. Tone mapping and bloom turn it into the
-   colour on screen.
-8. When you point at it, `probe` reads the same value back from the CPU-side
-   image, and the panel says "Image taken 10 days from this date."
+Ten days before the snapshot, AIA takes a 171 Å image with our spot near the
+disc centre, and `fetch.fetch_aia` downloads it. `euv._Sampler` finds the spot
+in that image (rotating it back ten days with differential rotation; μ ≈ 0.9),
+`_prepare_job` samples it, corrects for limb brightening and splits it into a
+smooth and a fine part, and `_add_image` adds it to the running sums with
+weight μ³ × e^(−10/5). Other images that saw the spot add theirs too, and the
+best view wins the fine detail. `export` writes the result into `euv_171.npy`
+and the age (10 days) into `euv_171_age.npy`.
+
+In Godot, `Snapshot.load_data` reads it into an `Image`, and
+`SunSystem._apply_surface_layer` uploads it to `sun_surface.gdshader`. For
+every screen pixel on the sphere, the shader finds the longitude and latitude,
+reads the value, maps it to a colour and adds relief and glow; tone mapping
+and bloom finish the picture. When you point at the spot, `probe` reads the
+same value back on the CPU and the panel says "Image taken 10 days from this
+date."
 
 ### 5.2 A click on the Sun
 
-1. The rig turns the mouse position (or laser pointer) into a ray.
-2. `SunSystem.pick` intersects the ray with the sphere and converts the hit
-   point into Carrington coordinates.
-3. `add_seed` → `FieldGrid.trace` follows B from that point (RK4 steps
-   through the coarse grid) in both directions until the line returns to the
-   surface or leaves through the source surface.
-4. `RibbonMesh` turns it into a ribbon, drawn on `SeedLines`. It stays in
-   Carrington coordinates, so it turns with the Sun and is re-traced when you
-   change the date.
+The rig turns the mouse or laser pointer into a ray, and `SunSystem.pick`
+intersects it with the sphere and converts the hit into Carrington
+coordinates. `add_seed` calls `FieldGrid.trace`, which follows B in both
+directions until the line comes back to the surface or leaves through the
+source surface. `RibbonMesh` turns it into a ribbon on `SeedLines`. Since it is
+stored in Carrington coordinates, it turns with the Sun, and it is traced
+again when you change the date.
 
 ### 5.3 Pressing Play
 
-1. `SunViewerApp.set_playing(true)` picks the range: the series around the
-   current snapshot (no gap longer than 4 days), unless you set one.
-2. `prepare_range` loads every snapshot in the range in the background,
-   uploads their textures and builds their meshes (`SunSystem.prebuild`). The
-   panel shows "Loading 5 of 8…". A memory budget limits the range (about 2 GB
-   on Powerful, 0.5 GB on Performance).
-3. Every frame, `_advance_playback` moves the clock forward (days per second),
-   finds the two snapshots around it and the fraction *f* between them, and
-   calls `SunSystem.show_blend(a, b, f)`:
-   - the **rotation** is interpolated with slerp (smooth, constant speed),
-   - the **images** are cross-faded in the shader (both textures, mixed by *f*),
-   - **field lines and current sheet** are drawn twice, fading out and in.
-
-   Because everything is stored in Carrington coordinates, the rotation is
-   handled by turning one node, and the cross-fade only has to show how the
-   Sun *changed*.
-4. A gap longer than 4 days is jumped with a short transition instead of
-   being "played".
+`SunViewerApp.set_playing(true)` picks the range: the series around the
+current snapshot (with no gap longer than 4 days), unless you chose one.
+`prepare_range` then loads every snapshot in it in the background and builds
+their meshes (`SunSystem.prebuild`), within a memory budget of about 2 GB on
+Powerful and 0.5 GB on Performance. Every frame, `_advance_playback` moves the
+clock forward, finds the two snapshots around it and the fraction *f* between
+them, and calls `SunSystem.show_blend(a, b, f)`: the rotation is interpolated
+with slerp, the images cross-fade in the shader, and the field lines and
+current sheet are drawn twice, one fading out and the other in. Because the
+data are in Carrington coordinates, the cross-fade only shows how the Sun
+actually changed. Gaps longer than 4 days are jumped with a short transition.
 
 ### 5.4 Downloading a new snapshot
 
-1. *Get new data* (or the event card) calls `PipelineRunner.build`, which
-   starts `python build_snapshot.py --start … --out user://snapshots …`.
-2. Python runs section 3 and prints `@@PROGRESS` lines; the runner's thread
-   reads them and the panel shows the progress bar and the log.
-3. `@@DONE folder` → `SnapshotLibrary.rescan` finds the new folder →
-   `SunViewerApp` selects it → the library loads it → `SunSystem` shows it.
-4. If it was an event download, `LibrarySection` then turns the Sun to the
-   event.
+*Get new data* (or the event card) calls `PipelineRunner.build`, which starts
+`build_snapshot.py … --out user://snapshots`. Python runs through section 3
+and prints `@@PROGRESS` lines, which the panel shows as a progress bar and
+log. On `@@DONE`, `SnapshotLibrary.rescan` finds the new folder, the app
+selects it and the Sun shows it; for an event download, `LibrarySection` then
+turns the Sun to the event.
 
 ---
 
@@ -685,20 +581,20 @@ match the colour tables exactly.
 
 | Decision | Alternative | Why this one |
 |---|---|---|
-| physics offline in Python, drawing in Godot | do everything in Godot | the scientific libraries exist in Python; VR needs 14 ms frames |
-| snapshots as folders of `.npy` files | a database, one binary blob, Godot resources | readable from both sides, checkable in a notebook, one file per quantity |
-| Carrington coordinates everywhere | rotate data into Earth's view per date | data never needs converting; only one node turns the Sun; playback cross-fades only evolution |
-| plate carrée textures | CEA, cube maps | one simple mapping in every shader; CEA only inside the pipeline where the solver needs it |
-| colours applied in the shader | coloured images | Science and Explore from the same data; legends match exactly |
-| PFSS | MHD or non-linear force-free models | fast, standard, needs only a magnetogram; its limits are well known (section 8) |
-| three seeding strategies | one | each shows something different (structure, active regions, open field) |
-| blend in log brightness, two bands | plain average | EUV spans orders of magnitude; averaging fine detail across days blurs it |
-| fill the polar cap, and flag it | leave it grey | a hole distracts the public; the flag keeps it honest |
-| ribbons built in the vertex shader | 1-pixel lines; tubes | width and glow at any distance, correct per eye in VR, cheap |
-| additive blending for lines and glows | normal transparency | order doesn't matter (no sorting), bundles get brighter like real optically thin plasma |
-| meshes built on worker threads and cached | build when needed | 150 ms per snapshot would stutter playback |
-| Explore and Science styles | one look | the public and scientific use want different things; Science never adds anything that isn't data |
-| panel built in code, no popups | an editor-made scene | the same panel works on the desktop and on a quad in VR with a laser pointer |
+| physics offline in Python, drawing in Godot | everything in Godot | the scientific libraries are in Python, and VR needs 14 ms frames |
+| snapshots as folders of `.npy` files | a database, one binary blob, Godot resources | readable from both sides, easy to check in a notebook |
+| Carrington coordinates everywhere | rotate the data into Earth's view per date | nothing is converted, one node turns the Sun, playback only shows real change |
+| plate carrée textures | CEA, cube maps | one simple mapping in every shader; CEA only where the solver needs it |
+| colours applied in the shader | coloured images | Science and Explore from the same data, legends match exactly |
+| PFSS | MHD or force-free models | fast, standard, needs only a magnetogram |
+| three seeding strategies | one | each shows something different |
+| blending in log brightness, in two bands | a plain average | EUV spans orders of magnitude, and averaging fine detail across days blurs it |
+| fill the polar cap and flag it | leave it grey | a hole is distracting; the flag keeps it honest |
+| ribbons built in the vertex shader | 1-pixel lines, tubes | width and glow at any distance, right for each eye, cheap |
+| additive blending for lines and glows | normal transparency | no sorting needed, bundles brighten like real plasma |
+| meshes built on worker threads and cached | build when needed | 150 ms per snapshot would make playback stutter |
+| Explore and Science styles | one look | the public and scientists want different things; Science adds nothing that isn't data |
+| panel built in code, no popups | a scene made in the editor | the same panel works on the desktop and in VR with a laser pointer |
 
 ---
 
@@ -712,55 +608,31 @@ match the colour tables exactly.
 | which field lines are traced | `python/sunpipe/fieldlines.py → make_seeds` | the flat line arrays |
 | how images are blended | `python/sunpipe/euv.py` (`_add_image`, constants at the top) | output in the texture convention |
 | the look of the surface | `shaders/sun_surface.gdshader` | its uniforms, set in `SunSystem._apply_surface_layer` / `_apply_style` |
-| how field lines look | `shaders/field_ribbon.gdshader`, `scripts/render/ribbon_mesh.gd` | mesh attributes listed at the top of the shader |
+| how field lines look | `shaders/field_ribbon.gdshader`, `scripts/render/ribbon_mesh.gd` | the mesh attributes listed at the top of the shader |
 | the interactive tracer | `scripts/physics/field_grid.gd` | `sample(p)`, `trace(seed)` |
 | texts the public reads | `scripts/ui/layer_info.gd` | the keys |
 | the notable events | `LayerInfo.EVENTS` | time, label, text, optional position |
-| a Picture slider | `scripts/render/picture_settings.gd` (range) and `SunSystem._apply_style` (use) | — |
+| a Picture slider | `scripts/render/picture_settings.gd` (range), `SunSystem._apply_style` (use) | — |
 
 ---
 
-## 8. Limitations to state in a write-up
-
-- **PFSS assumes no currents** below 2.5 R☉. Active regions, whose field is
-  twisted before flares, are only approximated. The source-surface radius is a
-  free parameter (`--rss`).
-- **Synoptic magnetograms** are assembled over a rotation: the far side and
-  the poles are days to weeks old, and the poles are poorly observed. With
-  the HMI fallback the whole map is a rotation average.
-- **The far side of the EUV images** comes from older and newer images (the
-  *Age of the images* overlay shows how old). Real evolution in between is not
-  seen, and seams can remain where the views differ.
-- **Filled-in areas** (about 1 % of the sphere) are plausible texture, not
-  observations; they are flagged.
-- **Interactive field lines** use a coarser copy of B than the Python lines
-  (median deviation 0.013 R☉).
-- **AIA brightness** is corrected for exposure time, not for the instrument's
-  slow degradation (use `aiapy` for quantitative comparisons across years).
-- **Explore style** adds decoration (palette, glow, relief, noise detail,
-  glowing atmosphere, prominences (placed on inversion lines, not observed
-  off the limb), the corona's shape (a model from PFSS, not images), the
-  moving plasma). Science style shows only the data.
-
----
-
-## 9. Glossary
+## 8. Glossary
 
 | Term | Meaning |
 |---|---|
 | AIA | Atmospheric Imaging Assembly on NASA's Solar Dynamics Observatory (SDO): full-Sun EUV images every 12 s |
-| Carrington coordinates | longitude/latitude fixed on the rotating Sun; one Carrington rotation ≈ 27.3 days |
+| Carrington coordinates | longitude and latitude fixed on the rotating Sun; one rotation is about 27.3 days |
 | CEA | cylindrical equal-area projection: rows equally spaced in sin(latitude) |
-| coronal hole | region of open magnetic field: dark in EUV, source of fast solar wind |
-| DN/s | detector counts per second: AIA's brightness unit |
+| coronal hole | a region of open magnetic field: dark in EUV, source of the fast solar wind |
+| DN/s | detector counts per second, AIA's brightness unit |
 | EUV | extreme ultraviolet; each wavelength shows gas at a certain temperature (171 Å ≈ 0.6 MK, 193 Å ≈ 1.5 MK, 304 Å ≈ 50 000 K) |
-| GONG / HMI | the ground-based telescope network / SDO instrument that measure the surface magnetic field |
+| GONG / HMI | the ground-based network and the SDO instrument that measure the surface magnetic field |
 | L0, B0 | Carrington longitude and latitude of the point facing Earth |
-| μ (mu) | cosine of the angle between the surface normal and the line of sight: 1 face-on, 0 at the limb |
-| open / closed field | field lines that reach the source surface / return to the Sun |
+| μ (mu) | cosine of the angle between surface normal and line of sight: 1 face-on, 0 at the limb |
+| open / closed field | field lines that reach the source surface / come back to the Sun |
 | PFSS | potential field source surface model (section 3.4) |
-| plate carrée | map with rows equally spaced in latitude, columns in longitude |
+| plate carrée | a map with rows equally spaced in latitude and columns in longitude |
 | R☉ | solar radius, 696 000 km |
 | snapshot | one moment: a folder of arrays (section 2) |
-| source surface | the sphere (r = 2.5 R☉) where the PFSS field is forced radial |
-| synoptic map | a whole-Sun map assembled from observations over a rotation |
+| source surface | the sphere (r = 2.5 R☉) where the PFSS field is forced to be radial |
+| synoptic map | a whole-Sun map put together from observations over a rotation |

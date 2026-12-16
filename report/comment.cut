@@ -1,3 +1,6 @@
+I would like to thank my supervisors, Dr. Alex Doronin, and Dr. Tulasi Parashar, for their guidance and feedback throughout this project.
 SDO data are courtesy of NASA/SDO and the AIA and HMI science teams, GONG data of NSO/GONG, and Solar
 Orbiter EUI data of ESA \& NASA and the EUI consortium. The star map is from the NASA/Goddard Space Flight Center Scientific Visualization
 Studio~\cite{svs_starmap}, with Gaia data from ESA/Gaia/DPAC, and the star positions are from the HYG database~\cite{hyg}.
+Claude Opus 5.5 (Anthropic) was used to assist with code development, debugging, and editing of this report.
+All AI-generated content was reviewed and verified by the author, who takes full responsibility for the final work.
